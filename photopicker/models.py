@@ -1,7 +1,10 @@
 """Các model AI chạy tại máy. Mạng chỉ được dùng một lần, trong ensure_models()."""
 import hashlib
+import http.client
 import os
 import threading
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -9,10 +12,22 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .netguard import allow_download
+
 cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # bỏ các cảnh báo vô hại
 
 HOME = Path(os.environ.get("PHOTOPICKER_HOME", Path.home() / ".photopicker"))
 MODEL_DIR = HOME / "models"
+MAX_MODEL_BYTES = 600_000_000
+
+
+def private_dir(path):
+    """Thư mục chỉ chủ máy đọc được, vì trong đó có ảnh thu nhỏ."""
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        path.chmod(0o700)
+    except OSError:
+        pass
 
 # tên file: (địa chỉ, sha256, cỡ MB)
 MODELS = {
@@ -39,26 +54,63 @@ def _sha256(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def ensure_models(progress=lambda text: None):
-    """Tải các model còn thiếu và kiểm tra mã băm trước khi dùng."""
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+class Cancelled(Exception):
+    """Người dùng bấm Dừng."""
+
+
+def _download(url, part, progress):
+    """Tải tiếp từ chỗ dở nếu lần trước bị đứt."""
+    have = part.stat().st_size if part.exists() else 0
+    request = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+    try:
+        response = urllib.request.urlopen(request, timeout=30)
+    except urllib.error.HTTPError as e:
+        if e.code == 416:  # phần dở không khớp với file trên máy chủ
+            part.unlink()
+        raise
+    with response:
+        if not response.url.startswith("https://"):
+            raise RuntimeError("Máy chủ model chuyển sang kết nối không mã hoá, đã dừng tải.")
+        resumed = response.status == 206
+        expected = int(response.headers.get("Content-Length") or 0) + (have if resumed else 0)
+        done = have if resumed else 0
+        with open(part, "ab" if resumed else "wb") as out:
+            while chunk := response.read1(1 << 18):
+                done += len(chunk)
+                if done > MAX_MODEL_BYTES:
+                    raise RuntimeError("File model lớn bất thường, đã dừng tải.")
+                out.write(chunk)
+                progress(done)
+    if done < expected:
+        raise OSError("mất kết nối giữa chừng")
+
+
+def ensure_models(progress=lambda text: None, retry_wait=2):
+    """Tải các model còn thiếu. File nào không đúng mã băm thì không bao giờ được dùng."""
+    private_dir(HOME)
+    MODEL_DIR.mkdir(exist_ok=True)
     for name, (url, digest, mb) in MODELS.items():
-        dest = MODEL_DIR / name
+        dest, part = MODEL_DIR / name, MODEL_DIR / f"{name}.part"
         if dest.exists():
-            continue
-        tmp = dest.with_name(f"{name}.{os.getpid()}.part")
-        try:
-            with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as out:
-                done = 0
-                while chunk := r.read(1 << 20):
-                    out.write(chunk)
-                    done += len(chunk)
-                    progress(f"Đang tải model {name}: {done / 1e6:.0f}/{mb} MB")
-            if _sha256(tmp) != digest:
-                raise RuntimeError(f"Model {name} tải về không đúng mã kiểm tra, hãy thử lại.")
-            os.replace(tmp, dest)
-        finally:
-            tmp.unlink(missing_ok=True)
+            if _sha256(dest) == digest:
+                continue
+            dest.unlink()  # hỏng hoặc bị thay
+        for attempt in range(4):
+            try:
+                with allow_download():
+                    _download(url, part, lambda done: progress(f"Đang tải model {name}: {done / 1e6:.0f}/{mb} MB"))
+                if _sha256(part) == digest:
+                    os.replace(part, dest)
+                    break
+                part.unlink()
+                error = "file tải về không đúng mã kiểm tra"
+            except (OSError, http.client.HTTPException) as e:  # gồm cả URLError và đứt mạng
+                error = str(e) or type(e).__name__
+            progress(f"Tải model bị gián đoạn, đang thử lại ({attempt + 1})…")
+            time.sleep(retry_wait * (attempt + 1))
+        else:
+            raise RuntimeError(f"Không tải được model {name} ({error}). Phần đã tải được giữ lại, quét lại để tải tiếp. "
+                               f"Hoặc tự tải {url} rồi đặt vào {dest}")
 
 
 class Clip:
@@ -68,6 +120,7 @@ class Clip:
 
     def __init__(self):
         import onnxruntime as ort
+        ort.disable_telemetry_events()  # bản Windows có sẵn phần gửi thống kê cho Microsoft
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
         self.session = ort.InferenceSession(
@@ -100,6 +153,20 @@ _SUBSET = np.array([
     386, 387, 388, 389, 390, 397, 398, 400, 402, 405, 409, 415, 454, 466, 468, 469, 470, 471, 472,
     473, 474, 475, 476, 477])
 _BLINK, _SMILE = [9, 10], [44, 45]
+
+
+def _eyes_hidden(crop, points):
+    """Kính râm hoặc bóng đổ: vùng mắt tối hơn má quá nhiều thì không đoán mắt mở hay nhắm."""
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+
+    def median(centers, r):
+        values = [gray[max(0, y - r):y + r, max(0, x - r):x + r].ravel() for x, y in centers]
+        values = np.concatenate(values)
+        return float(np.median(values)) if values.size else 0.0
+
+    eyes = [points[i, :2].mean(0).astype(int) for i in ([33, 133, 159, 145], [263, 362, 386, 374])]
+    cheeks = [points[i, :2].astype(int) for i in (50, 280, 117, 346)]
+    return median(eyes, 9) < 0.33 * median(cheeks, 6)
 
 
 class Faces:
@@ -147,7 +214,8 @@ class Faces:
         if presence < 0.5:
             return None, None
         shapes = self._run(self.shapes, points[_SUBSET, :2][None])[0].ravel()
-        return float(shapes[_BLINK].mean()), float(shapes[_SMILE].mean())
+        blink = None if _eyes_hidden(crop, points) else float(shapes[_BLINK].mean())
+        return blink, float(shapes[_SMILE].mean())
 
     def __call__(self, rgb):
         h, w = rgb.shape[:2]

@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,20 +15,27 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from .models import HOME, Clip, Faces
+from .models import HOME, Cancelled, Clip, Faces, private_dir
 
+FORMATS = ["JPEG", "PNG", "WEBP", "BMP", "TIFF"]  # không mở định dạng lạ, dù đuôi file là .jpg (JPEG gồm cả MPO)
 try:
     import pillow_heif
     pillow_heif.register_heif_opener()
+    FORMATS.append("HEIF")
 except ImportError:
     pass
+MAX_FILE_BYTES = 500_000_000
+MAX_PIXELS = 250_000_000        # chặn "bom ảnh": file nhỏ nhưng giải nén ra hàng chục GB
+Image.MAX_IMAGE_PIXELS = None   # tự kiểm tra trong open_image()
 
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 TRASH_NAME = "_anh_da_loc"
 # Kho ảnh của ứng dụng khác: dời file bên trong sẽ làm hỏng kho.
 SKIP_DIRS = {TRASH_NAME, "@eaDir", "$RECYCLE.BIN", "node_modules"}
 SKIP_SUFFIXES = (".photoslibrary", ".lrdata", ".aplibrary", ".app")
-CACHE_VERSION = 1
+CACHE_VERSION = 2
+CACHE_DAYS = 90                 # ảnh không gặp lại sau ngần này ngày thì bỏ khỏi bộ nhớ đệm
+TINY = 32
 
 
 @dataclass
@@ -46,7 +54,7 @@ class Photo:
     aesthetic: float = 0.0
     faces: list = field(default_factory=list)
     embedding: np.ndarray | None = None
-    thumb: bytes = b""
+    tiny: bytes = b""               # ảnh xám 32×32, để tìm bản xoay/lật
 
     @property
     def pixels(self):
@@ -73,6 +81,23 @@ def find_photos(root):
             seen.add((st.st_dev, st.st_ino))
             result.append(Photo(path, st.st_size, st.st_mtime_ns))
     return result
+
+
+def storable(text):
+    """Tên file hỏng mã (gặp trên ổ đĩa cũ) không lưu hay hiển thị được."""
+    try:
+        text.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def open_image(source):
+    im = Image.open(source, formats=FORMATS)
+    if im.width * im.height > MAX_PIXELS:
+        im.close()
+        raise ValueError(f"ảnh quá lớn ({im.width}×{im.height})")
+    return im
 
 
 def _taken(exif):
@@ -124,10 +149,12 @@ def is_graphic(gray):
 
 
 def prepare(photo, faces):
-    """Phần chạy trong luồng phụ. Trả về đầu vào của CLIP."""
+    """Phần chạy trong luồng phụ. Trả về (đầu vào của CLIP, ảnh thu nhỏ)."""
+    if photo.size > MAX_FILE_BYTES:
+        raise ValueError("file quá lớn")
     data = Path(photo.path).read_bytes()
     photo.sha = hashlib.sha256(data).hexdigest()
-    with Image.open(io.BytesIO(data)) as im:
+    with open_image(io.BytesIO(data)) as im:
         photo.width, photo.height = im.size
         exif = im.getexif()
         photo.camera = bool(exif.get(0x010F) or exif.get(0x0110))
@@ -156,20 +183,31 @@ def prepare(photo, faces):
         face = cv2.cvtColor(rgb[y0:y1, x0:x1], cv2.COLOR_RGB2GRAY)
         f["sharp"] = float(_laplacian(cv2.resize(face, (160, 160), interpolation=cv2.INTER_AREA)).var())
     ok, jpg = cv2.imencode(".jpg", cv2.cvtColor(_fit(rgb, 480), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 82])
-    photo.thumb = jpg.tobytes()
-    return Clip.preprocess(rgb)
+    photo.tiny = cv2.resize(gray, (TINY, TINY), interpolation=cv2.INTER_AREA).tobytes()
+    return Clip.preprocess(rgb), jpg.tobytes()
 
 
 class Cache:
+    """Kết quả phân tích, ảnh thu nhỏ và lựa chọn của người dùng, lưu trong một file SQLite."""
     FIELDS = ("sha", "width", "height", "taken", "camera", "graphic", "sharpness", "exposure", "aesthetic", "faces")
 
     def __init__(self, path=None):
         path = Path(path or HOME / "cache.sqlite")
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(path.parent)
         self.lock = threading.Lock()
-        self.db = sqlite3.connect(path, check_same_thread=False)
-        self.db.execute("CREATE TABLE IF NOT EXISTS photos (path TEXT PRIMARY KEY, stamp TEXT, "
-                        "info TEXT, embedding BLOB, thumb BLOB)")
+        self.today = int(time.time() // 86400)
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        with self.lock, self.db:
+            self.db.execute("DROP TABLE IF EXISTS photos")  # bản 1
+            self.db.execute("CREATE TABLE IF NOT EXISTS photos2 (path TEXT PRIMARY KEY, stamp TEXT, info TEXT, "
+                            "embedding BLOB, tiny BLOB, thumb BLOB, used INTEGER)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS choices (key TEXT PRIMARY KEY, keep TEXT, used INTEGER)")
+            for table in ("photos2", "choices"):
+                self.db.execute(f"DELETE FROM {table} WHERE used < ?", (self.today - CACHE_DAYS,))
 
     @staticmethod
     def _stamp(p, tag):
@@ -177,23 +215,48 @@ class Cache:
 
     def load(self, p, tag):
         with self.lock:
-            row = self.db.execute("SELECT stamp, info, embedding, thumb FROM photos WHERE path=?", (p.path,)).fetchone()
-        if not row or row[0] != self._stamp(p, tag):
-            return False
+            row = self.db.execute("SELECT stamp, info, embedding, tiny, used FROM photos2 WHERE path=?",
+                                  (p.path,)).fetchone()
+            if not row or row[0] != self._stamp(p, tag):
+                return False
+            if row[4] != self.today:
+                self.db.execute("UPDATE photos2 SET used=? WHERE path=?", (self.today, p.path))
         for k, v in json.loads(row[1]).items():
             setattr(p, k, v)
         p.embedding = np.frombuffer(row[2], np.float32)
-        p.thumb = row[3]
+        p.tiny = row[3]
         return True
 
-    def save(self, photos, tag):
+    def save(self, items, tag):
         rows = [(p.path, self._stamp(p, tag), json.dumps({k: getattr(p, k) for k in self.FIELDS}),
-                 p.embedding.tobytes(), p.thumb) for p in photos]
+                 p.embedding.tobytes(), p.tiny, thumb, self.today) for p, thumb in items]
         with self.lock, self.db:
-            self.db.executemany("INSERT OR REPLACE INTO photos VALUES (?,?,?,?,?)", rows)
+            self.db.executemany("INSERT OR REPLACE INTO photos2 VALUES (?,?,?,?,?,?,?)", rows)
+
+    def commit(self):
+        with self.lock:
+            self.db.commit()
+
+    def thumb(self, photo):
+        with self.lock:
+            row = self.db.execute("SELECT thumb FROM photos2 WHERE path=?", (photo.path,)).fetchone()
+        if row is None:
+            raise LookupError("Không còn ảnh thu nhỏ, hãy quét lại.")
+        return row[0]
+
+    def load_choice(self, key):
+        with self.lock:
+            row = self.db.execute("SELECT keep FROM choices WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else False
+
+    def save_choice(self, key, keep):
+        with self.lock, self.db:
+            self.db.execute("INSERT OR REPLACE INTO choices VALUES (?,?,?)", (key, json.dumps(keep), self.today))
 
     def close(self):
-        self.db.close()
+        with self.lock:
+            self.db.commit()
+            self.db.close()
 
 
 class Analyzer:
@@ -205,11 +268,10 @@ class Analyzer:
         # Cài thêm phần nhận diện biểu cảm thì kết quả đệm cũ phải được tính lại.
         self.tag = "expr" if self.faces.has_expressions else "noexpr"
 
-    def run(self, root, progress=lambda done, total: None, cache_path=None):
-        """Trả về (các ảnh đọc được, [(đường dẫn, lỗi)])."""
+    def run(self, root, cache, progress=lambda done, total: None, stop=lambda: False):
+        """Trả về (các ảnh đọc được, [(đường dẫn, lỗi)]). Dừng giữa chừng thì phần đã xong vẫn được lưu."""
         photos = find_photos(root)
         errors, good, todo = [], [], []
-        cache = Cache(cache_path)
 
         def safe(p):
             try:
@@ -217,24 +279,26 @@ class Analyzer:
             except Exception as e:  # một file hỏng không được làm dừng cả lần quét
                 return p, None, f"{type(e).__name__}: {e}"
 
-        try:
-            for p in photos:
-                (good if cache.load(p, self.tag) else todo).append(p)
-            progress(len(good), len(photos))
-            with ThreadPoolExecutor(max(2, min(8, os.cpu_count() or 2))) as pool:
-                for i in range(0, len(todo), self.BATCH):
-                    results = list(pool.map(safe, todo[i:i + self.BATCH]))
-                    errors += [(p.path, err) for p, _, err in results if err]
-                    ready = [(p, x) for p, x, err in results if not err]
-                    if ready:
-                        vectors, aesthetic = self.clip([x for _, x in ready])
-                        for (p, _), v, a in zip(ready, vectors, aesthetic):
-                            p.embedding, p.aesthetic = v, float(a)
-                        batch = [p for p, _ in ready]
-                        cache.save(batch, self.tag)
-                        good += batch
-                    progress(len(good) + len(errors), len(photos))
-        finally:
-            cache.close()
+        for p in photos:
+            if not storable(p.path):
+                errors.append((p.path.encode("utf-8", "replace").decode(), "tên file có ký tự hỏng, hãy đổi tên"))
+                continue
+            (good if cache.load(p, self.tag) else todo).append(p)
+        cache.commit()
+        progress(len(good) + len(errors), len(photos))
+        with ThreadPoolExecutor(max(2, min(8, os.cpu_count() or 2))) as pool:
+            for i in range(0, len(todo), self.BATCH):
+                if stop():
+                    raise Cancelled
+                results = list(pool.map(safe, todo[i:i + self.BATCH]))
+                errors += [(p.path, err) for p, _, err in results if err]
+                ready = [(p, *out) for p, out, err in results if not err]
+                if ready:
+                    vectors, aesthetic = self.clip([x for _, x, _ in ready])
+                    for (p, _, _), v, a in zip(ready, vectors, aesthetic):
+                        p.embedding, p.aesthetic = v, float(a)
+                    cache.save([(p, thumb) for p, _, thumb in ready], self.tag)
+                    good += [p for p, _, _ in ready]
+                progress(len(good) + len(errors), len(photos))
         good.sort(key=lambda p: p.path)
         return good, errors

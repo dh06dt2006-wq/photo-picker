@@ -33,6 +33,7 @@ progress{width:100%;height:8px;accent-color:var(--keep)}
 .group h2{font-size:15px;margin:0 0 8px;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
 .group h2 span{color:var(--dim);font-weight:400}
 .group h2 button{padding:1px 9px;font-size:13px;margin-left:auto}
+.group h2 em{color:var(--drop);font-style:normal;font-weight:400}
 .group.skip .cards{opacity:.4;pointer-events:none}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
 .card{background:var(--panel);border:2px solid var(--line);border-radius:9px;overflow:hidden;display:flex;flex-direction:column}
@@ -77,6 +78,7 @@ dialog h2{font-size:16px;margin:0 0 8px;overflow-wrap:anywhere}
       <option value="rong">Gom rộng tay</option>
     </select>
     <button class="main" id="scan">Quét ảnh</button>
+    <button type="button" id="stop" hidden>Dừng</button>
   </form>
 </header>
 <main>
@@ -86,7 +88,7 @@ dialog h2{font-size:16px;margin:0 0 8px;overflow-wrap:anywhere}
   <div id="progress" hidden><p id="ptext" role="status"></p><progress id="pbar" aria-labelledby="ptext"></progress></div>
   <div id="groups"></div>
 </main>
-<div id="bar" hidden><p id="sum"></p><button class="main" id="apply">Chuyển ảnh bị loại</button></div>
+<div id="bar" hidden><p id="sum"></p><button id="export" title="Chỉ gồm điểm số và lựa chọn của bạn, không có ảnh hay tên file">Xuất số liệu</button><button class="main" id="apply">Chuyển ảnh bị loại</button></div>
 
 <dialog id="picker" aria-labelledby="where"><h2 id="where"></h2><div id="dirs"></div>
   <div class="row"><button id="pcancel">Đóng</button><button class="main" id="pick">Dùng thư mục này</button></div></dialog>
@@ -96,7 +98,10 @@ dialog h2{font-size:16px;margin:0 0 8px;overflow-wrap:anywhere}
   <div id="cap"><span id="vtext"></span><button id="prev">← Trước</button><button id="next">Sau →</button><button id="vkeep"></button><button id="vclose">Đóng</button></div></dialog>
 
 <script>
-const token = new URLSearchParams(location.search).get("t");
+// Mã mở app chỉ dùng được một lần; đổi lấy mã phiên rồi xoá khỏi thanh địa chỉ.
+let token = sessionStorage.getItem("token");
+const code = location.hash.slice(1);
+history.replaceState(null, "", "/");
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const mb = n => n >= 1e9 ? (n / 1e9).toFixed(1).replace(".", ",") + " GB" : n >= 1e5 ? (n / 1e6).toFixed(1).replace(".", ",") + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
@@ -105,7 +110,7 @@ let data = null, keep = [], skip = [], root = "", timer = 0;
 async function api(path, body) {
   let r;
   try {
-    r = await fetch(path, {method: body ? "POST" : "GET", headers: {"X-Token": token, "Content-Type": "application/json"}, body: body && JSON.stringify(body)});
+    r = await fetch(path, {method: body ? "POST" : "GET", headers: {"X-Token": token || "", "Content-Type": "application/json"}, body: body && JSON.stringify(body)});
   } catch { throw new Error("Mất kết nối với app. Hãy kiểm tra cửa sổ dòng lệnh còn mở không."); }
   const j = await r.json();
   if (!r.ok) throw new Error(j.error);
@@ -113,7 +118,17 @@ async function api(path, body) {
 }
 function note(text, ok) { const n = el("p", "note" + (ok ? " ok" : ""), text); $("notes").append(n); return n; }
 const fail = e => note(e.message);
-const src = (kind, p) => `/${kind}?id=${p.id}&v=${data.version}&t=${encodeURIComponent(token)}`;
+async function picture(kind, p) {
+  const r = await fetch(`/${kind}?id=${p.id}&v=${data.version}`, {headers: {"X-Token": token}});
+  if (!r.ok) throw new Error((await r.json()).error);
+  return URL.createObjectURL(await r.blob());
+}
+// Chỉ tải ảnh khi cuộn tới gần.
+const lazy = new IntersectionObserver(seen => seen.forEach(async e => {
+  if (!e.isIntersecting) return;
+  lazy.unobserve(e.target);
+  try { const u = await picture("thumb", e.target.photo); e.target.onload = () => URL.revokeObjectURL(u); e.target.src = u; } catch {}
+}), {rootMargin: "600px"});
 
 async function poll() {
   clearTimeout(timer);
@@ -128,18 +143,19 @@ async function poll() {
     return;
   }
   busy(false);
+  if (st.phase === "stopped") { $("intro").hidden = !!s.version; note(st.text, true); }
   if (st.phase === "error") note("Quét không thành công: " + st.text);
   if (!s.version) return;
   root = s.root; $("folder").value = root; $("level").value = s.level;
   try { data = await api("/api/results"); } catch (e) { return fail(e); }
-  keep = data.groups.map(g => new Set([g.photos[0].id]));
-  skip = data.groups.map(() => false);
+  keep = data.groups.map(g => new Set(g.keep || [g.photos[0].id]));
+  skip = data.groups.map(g => g.keep === null);
   if (!s.expressions) note("Máy này chưa có thư viện nhận diện mắt nhắm và nụ cười, nên app chấm điểm mà không xét hai mục đó.");
   if (data.errors.length) note(`Không đọc được ${data.errors.length} ảnh: ` + data.errors.slice(0, 5).map(e => e[0]).join(", ") + (data.errors.length > 5 ? "…" : ""));
   if (s.sessions.length) undoNote(`Lần dọn gần nhất: ${s.sessions[0].replace("_", " ").replace(/-(\d\d)-(\d\d)(_\d+)?$/, ":$1:$2$3")}.`, s.sessions[0]);
   render();
 }
-function busy(on) { $("progress").hidden = !on; $("scan").disabled = on; if (on) { $("intro").hidden = true; $("groups").replaceChildren(); $("bar").hidden = true; data = null; } }
+function busy(on) { $("progress").hidden = !on; $("scan").hidden = on; $("stop").hidden = !on; $("stop").disabled = false; if (on) { $("intro").hidden = true; $("groups").replaceChildren(); $("bar").hidden = true; data = null; } }
 function undoNote(text, session) {
   const n = note(text + " ", true), b = el("button", "", "Hoàn tác");
   b.onclick = async () => {
@@ -157,6 +173,14 @@ async function scan() {
   await api("/api/scan", {folder: $("folder").value, level: $("level").value});
   poll();
 }
+$("stop").onclick = () => { $("stop").disabled = true; api("/api/stop", {}).catch(fail); };
+function save(gi) { api("/api/choose", {version: data.version, group: gi, keep: skip[gi] ? null : [...keep[gi]]}).catch(fail); }
+$("export").onclick = async () => {
+  try {
+    const u = URL.createObjectURL(new Blob([JSON.stringify(await api("/api/export"), null, 1)], {type: "application/json"}));
+    const a = el("a"); a.href = u; a.download = "so-lieu-loc-anh.json"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
+  } catch (e) { fail(e); }
+};
 $("form").onsubmit = e => { e.preventDefault(); scan().catch(fail); };
 
 function render() {
@@ -165,12 +189,13 @@ function render() {
   data.groups.forEach((g, gi) => {
     const sec = el("section", "group"), h = el("h2", "", `Nhóm ${gi + 1}`);
     h.append(el("span", "", (g.kind === "copy" ? "Bản sao của cùng một ảnh" : "Ảnh gần giống nhau") + `, ${g.photos.length} ảnh`));
-    const all = el("button", "", "Giữ cả nhóm"); all.onclick = () => { skip[gi] = !skip[gi]; refresh(); };
+    const all = el("button", "", "Giữ cả nhóm"); all.onclick = () => { skip[gi] = !skip[gi]; save(gi); refresh(); };
+    if (g.unsure) h.append(el("em", "", g.unsure + ". Hãy tự chọn."));
     h.append(all); sec.append(h);
     const cards = el("div", "cards");
     g.photos.forEach((p, pi) => {
       const c = el("div", "card"), pic = el("button", "pic"), img = el("img");
-      img.loading = "lazy"; img.alt = "Phóng to " + p.name; img.src = src("thumb", p);
+      img.alt = "Phóng to " + p.name; img.photo = p; lazy.observe(img);
       pic.append(img, el("i", "", p.score)); pic.onclick = () => view(gi, pi);
       const info = el("div", "info");
       info.append(el("div", "n", p.name), el("div", "d", `${p.width}×${p.height}, ${mb(p.size)}` + (p.extras.length ? `, kèm ${p.extras.join(", ")}` : "")), el("div", "", p.reasons.join(", ")));
@@ -187,7 +212,7 @@ function toggle(gi, id) {
   if (!k.has(id)) k.add(id);
   else if (k.size > 1) k.delete(id);
   else { $("sum").textContent = "Mỗi nhóm phải giữ ít nhất một ảnh. Hãy chọn ảnh khác để giữ trước."; return; }
-  refresh();
+  save(gi); refresh();
 }
 function rejected() { return data.groups.flatMap((g, gi) => skip[gi] ? [] : g.photos.filter(p => !keep[gi].has(p.id))); }
 function refresh() {
@@ -215,8 +240,8 @@ $("ayes").onclick = async () => {
   $("ask").close(); $("apply").disabled = true;
   try {
     const r = await api("/api/apply", {version: data.version, keep: keep.map((k, i) => skip[i] ? null : [...k])});
-    $("folder").value = root;
-    await scan();
+    $("notes").replaceChildren();
+    await poll();
     if (r.moved.length) note(`Đã chuyển ${r.moved.length} file.`, true);
     if (r.skipped.length) note(`Bỏ qua ${r.skipped.length} file: ${r.skipped[0].join(" – ")}`);
   } catch (e) { refresh(); fail(e); }
@@ -226,7 +251,13 @@ let at = [0, 0];
 function view(gi, pi) {
   const g = data.groups[gi]; pi = (pi + g.photos.length) % g.photos.length; at = [gi, pi];
   const p = g.photos[pi], on = keep[gi].has(p.id);
-  if ($("big").dataset.id !== String(p.id)) { $("big").src = src("full", p); $("big").dataset.id = p.id; }
+  if ($("big").dataset.id !== String(p.id)) {
+    $("big").dataset.id = p.id;
+    picture("full", p).then(u => {
+      if ($("big").dataset.id !== String(p.id)) return URL.revokeObjectURL(u);
+      $("big").onload = () => URL.revokeObjectURL(u); $("big").src = u;
+    }).catch(e => { $("vtext").textContent = e.message; });
+  }
   $("vtext").textContent = `${pi + 1}/${g.photos.length}  ${p.name}  (${p.score} điểm: ${p.reasons.join(", ")})`;
   $("vkeep").textContent = on ? "Đang giữ" : "Đang loại, bấm để giữ"; $("vkeep").className = on ? "main" : "";
   if (!$("view").open) $("view").showModal();
@@ -254,7 +285,14 @@ $("browse").onclick = () => browse($("folder").value).catch(() => browse("").cat
 $("pcancel").onclick = () => $("picker").close();
 $("pick").onclick = () => { $("folder").value = $("pick").dataset.path; $("picker").close(); };
 $("level").value = "vua";
-poll();
+(async () => {
+  if (code) {
+    try { token = (await api("/api/login", {code})).token; sessionStorage.setItem("token", token); }
+    catch (e) { if (!token) return fail(e); }
+  }
+  if (!token) return note("Hãy mở app bằng đường dẫn mới nhất ở cửa sổ dòng lệnh.");
+  poll();
+})();
 </script>
 </body>
 </html>

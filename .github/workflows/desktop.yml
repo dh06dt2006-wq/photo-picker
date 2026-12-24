@@ -1,0 +1,56 @@
+name: Máy tính
+on:
+  push:
+    paths-ignore: ["ios/**", "**.md", ".github/workflows/ios.yml"]
+  pull_request:
+    paths-ignore: ["ios/**", "**.md", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PHOTOPICKER_HOME: ${{ github.workspace }}/.home
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .home/models
+          key: models-${{ hashFiles('photopicker/models.py') }}
+          enableCrossOsArchive: true
+      - run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Install strace
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y -q strace
+      - run: python -c "from photopicker.models import ensure_models; ensure_models()"
+      - run: python -m pytest -q -rs
+      - name: Launcher script (Mac, Linux)
+        if: runner.os != 'Windows'
+        run: mkdir -p anh && ./chay.sh quet anh --json
+      - name: Launcher script (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: mkdir anh && call chay.bat quet anh --json
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Known vulnerabilities in dependencies
+        run: |
+          pipx run pip-audit==2.9.0 --require-hashes --disable-pip -r requirements.lock
+          pipx run bandit==1.8.6 -q -r photopicker -ll

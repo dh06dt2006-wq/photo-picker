@@ -43,6 +43,8 @@ def move_rejected(root, groups):
         if reject and not keep:
             raise ValueError("Mỗi nhóm phải giữ lại ít nhất một ảnh.")
     base = root / TRASH_NAME
+    if base.is_symlink():
+        raise ValueError(f"{TRASH_NAME} là một lối tắt trỏ đi nơi khác, hãy xoá nó rồi thử lại.")
     name = stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     n = 1
     while (base / name).exists():
@@ -69,7 +71,7 @@ def move_rejected(root, groups):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     # Ghi sổ trước khi dời: lỡ mất điện giữa chừng vẫn hoàn tác được.
                     with open(session / MANIFEST, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(rel.as_posix(), ensure_ascii=False) + "\n")
+                        f.write(json.dumps(rel.as_posix()) + "\n")
                         f.flush()
                         os.fsync(f.fileno())
                     os.rename(src, dest)
@@ -81,7 +83,7 @@ def move_rejected(root, groups):
 
 def sessions(root):
     base = Path(root) / TRASH_NAME
-    if not base.is_dir():
+    if not base.is_dir() or base.is_symlink():
         return []
     return sorted((p.name for p in base.iterdir() if (p / MANIFEST).is_file()), reverse=True)
 
