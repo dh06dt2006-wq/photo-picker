@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lọc ảnh trùng</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#f4f5f4;--panel:#fff;--ink:#1b211e;--dim:#5f6a65;--line:#d9dedb;--keep:#0b7a55;--keep-ink:#fff;--drop:#b3402f}
+@media (prefers-color-scheme:dark){:root{--bg:#141816;--panel:#1d2320;--ink:#e8edea;--dim:#9aa6a0;--line:#333c37;--keep:#3cc593;--keep-ink:#06251a;--drop:#f08a78}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Segoe UI",sans-serif;padding-bottom:96px}
+button,input,select{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:8px 14px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--dim)}
+button:disabled{opacity:.5;cursor:default}
+button.main{background:var(--keep);border-color:var(--keep);color:var(--keep-ink);font-weight:600}
+:focus-visible{outline:2px solid var(--keep);outline-offset:2px}
+header{background:var(--panel);border-bottom:1px solid var(--line);padding:16px 24px}
+header h1{font-size:19px;margin:0 0 12px}
+#form{display:flex;gap:8px;flex-wrap:wrap}
+#folder{flex:1 1 280px;min-width:0}
+input[type=text],select{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:8px 10px}
+main{padding:20px 24px;max-width:1500px;margin:auto}
+#progress{margin:48px auto;max-width:420px;text-align:center}
+progress{width:100%;height:8px;accent-color:var(--keep)}
+#intro{max-width:60ch;margin:48px auto;color:var(--dim)}
+#intro b{color:var(--ink)}
+.note{border-left:3px solid var(--drop);padding:4px 12px;margin:0 0 16px;overflow-wrap:anywhere}
+.note.ok{border-color:var(--keep)}
+.group{margin:0 0 28px}
+.group h2{font-size:15px;margin:0 0 8px;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.group h2 span{color:var(--dim);font-weight:400}
+.group h2 button{padding:1px 9px;font-size:13px;margin-left:auto}
+.group.skip .cards{opacity:.4;pointer-events:none}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+.card{background:var(--panel);border:2px solid var(--line);border-radius:9px;overflow:hidden;display:flex;flex-direction:column}
+.card.keep{border-color:var(--keep)}
+.pic{position:relative;border:0;border-radius:0;padding:0;background:var(--bg);display:block;width:100%;cursor:zoom-in}
+.pic img{display:block;width:100%;height:200px;object-fit:contain}
+.card:not(.keep) .pic img{opacity:.55}
+.pic i{position:absolute;right:6px;top:6px;background:#000a;color:#fff;font-style:normal;font-size:13px;font-weight:600;border-radius:5px;padding:0 7px;font-variant-numeric:tabular-nums}
+.info{padding:8px 10px;flex:1;font-size:13px}
+.info .n{font-weight:600;overflow-wrap:anywhere}
+.info .d{color:var(--dim)}
+.toggle{border:0;border-top:1px solid var(--line);border-radius:0;color:var(--drop);font-weight:600}
+.card.keep .toggle{background:var(--keep);color:var(--keep-ink)}
+#bar{position:fixed;inset:auto 0 0;background:var(--panel);border-top:1px solid var(--line);padding:12px 24px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+#bar p{margin:0;flex:1 1 240px}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:18px;width:min(560px,94vw)}
+dialog::backdrop{background:#000b}
+dialog h2{font-size:16px;margin:0 0 8px;overflow-wrap:anywhere}
+#dirs{max-height:46vh;overflow:auto;display:flex;flex-direction:column;gap:2px;margin:10px 0}
+#dirs button{text-align:left;border-color:transparent;padding:6px 10px}
+.row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+#view{width:98vw;height:96vh;max-width:none;max-height:none;padding:0;background:#111;color:#eee}
+#view[open]{display:flex;flex-direction:column}
+#stage{flex:1;min-height:0;overflow:hidden;cursor:zoom-in;display:flex;align-items:center;justify-content:center}
+#stage img{max-width:100%;max-height:100%;object-fit:contain}
+#stage.zoom{cursor:zoom-out}
+#stage.zoom img{transform:scale(3.5)}
+#cap{padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:14px}
+#cap span{flex:1 1 200px;overflow-wrap:anywhere}
+#view button:not(.main){background:#2a2a2a;border-color:#444;color:#eee}
+</style>
+</head>
+<body>
+<header>
+  <h1>Lọc ảnh trùng</h1>
+  <form id="form">
+    <input type="text" id="folder" placeholder="Đường dẫn thư mục ảnh" aria-label="Thư mục ảnh" spellcheck="false" autocomplete="off">
+    <button type="button" id="browse">Chọn thư mục…</button>
+    <select id="level" aria-label="Độ nhạy khi gom nhóm">
+      <option value="chat">Chỉ gom ảnh rất giống</option>
+      <option value="vua">Gom vừa phải</option>
+      <option value="rong">Gom rộng tay</option>
+    </select>
+    <button class="main" id="scan">Quét ảnh</button>
+  </form>
+</header>
+<main>
+  <div id="notes" aria-live="polite"></div>
+  <div id="intro"><p><b>Chọn một thư mục ảnh rồi bấm Quét ảnh.</b> App gom các ảnh trùng hoặc gần giống nhau và đề xuất ảnh nên giữ trong mỗi nhóm.</p>
+    <p>Ảnh được xử lý ngay trên máy này, không gửi đi đâu. Ảnh bị loại chỉ được chuyển sang thư mục riêng, bạn có thể hoàn tác.</p></div>
+  <div id="progress" hidden><p id="ptext" role="status"></p><progress id="pbar" aria-labelledby="ptext"></progress></div>
+  <div id="groups"></div>
+</main>
+<div id="bar" hidden><p id="sum"></p><button class="main" id="apply">Chuyển ảnh bị loại</button></div>
+
+<dialog id="picker" aria-labelledby="where"><h2 id="where"></h2><div id="dirs"></div>
+  <div class="row"><button id="pcancel">Đóng</button><button class="main" id="pick">Dùng thư mục này</button></div></dialog>
+<dialog id="ask" aria-labelledby="atitle"><h2 id="atitle"></h2><p id="atext"></p>
+  <div class="row"><button id="ano">Thôi</button><button class="main" id="ayes">Chuyển</button></div></dialog>
+<dialog id="view" aria-label="Xem ảnh lớn"><div id="stage"><img id="big" alt=""></div>
+  <div id="cap"><span id="vtext"></span><button id="prev">← Trước</button><button id="next">Sau →</button><button id="vkeep"></button><button id="vclose">Đóng</button></div></dialog>
+
+<script>
+const token = new URLSearchParams(location.search).get("t");
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const mb = n => n >= 1e9 ? (n / 1e9).toFixed(1).replace(".", ",") + " GB" : n >= 1e5 ? (n / 1e6).toFixed(1).replace(".", ",") + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB";
+let data = null, keep = [], skip = [], root = "", timer = 0;
+
+async function api(path, body) {
+  let r;
+  try {
+    r = await fetch(path, {method: body ? "POST" : "GET", headers: {"X-Token": token, "Content-Type": "application/json"}, body: body && JSON.stringify(body)});
+  } catch { throw new Error("Mất kết nối với app. Hãy kiểm tra cửa sổ dòng lệnh còn mở không."); }
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error);
+  return j;
+}
+function note(text, ok) { const n = el("p", "note" + (ok ? " ok" : ""), text); $("notes").append(n); return n; }
+const fail = e => note(e.message);
+const src = (kind, p) => `/${kind}?id=${p.id}&v=${data.version}&t=${encodeURIComponent(token)}`;
+
+async function poll() {
+  clearTimeout(timer);
+  let s;
+  try { s = await api("/api/state"); } catch (e) { busy(false); return fail(e); }
+  const st = s.status;
+  if (st.phase === "scan") {
+    busy(true);
+    $("ptext").textContent = st.text + (st.total ? ` ${st.done}/${st.total}` : "");
+    if (st.total) { $("pbar").max = st.total; $("pbar").value = st.done; } else $("pbar").removeAttribute("value");
+    timer = setTimeout(poll, 400);
+    return;
+  }
+  busy(false);
+  if (st.phase === "error") note("Quét không thành công: " + st.text);
+  if (!s.version) return;
+  root = s.root; $("folder").value = root; $("level").value = s.level;
+  try { data = await api("/api/results"); } catch (e) { return fail(e); }
+  keep = data.groups.map(g => new Set([g.photos[0].id]));
+  skip = data.groups.map(() => false);
+  if (!s.expressions) note("Máy này chưa có thư viện nhận diện mắt nhắm và nụ cười, nên app chấm điểm mà không xét hai mục đó.");
+  if (data.errors.length) note(`Không đọc được ${data.errors.length} ảnh: ` + data.errors.slice(0, 5).map(e => e[0]).join(", ") + (data.errors.length > 5 ? "…" : ""));
+  if (s.sessions.length) undoNote(`Lần dọn gần nhất: ${s.sessions[0].replace("_", " ").replace(/-(\d\d)-(\d\d)(_\d+)?$/, ":$1:$2$3")}.`, s.sessions[0]);
+  render();
+}
+function busy(on) { $("progress").hidden = !on; $("scan").disabled = on; if (on) { $("intro").hidden = true; $("groups").replaceChildren(); $("bar").hidden = true; data = null; } }
+function undoNote(text, session) {
+  const n = note(text + " ", true), b = el("button", "", "Hoàn tác");
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await api("/api/undo", {session});
+      await scan();
+      note(`Đã trả ${r.restored.length} file về chỗ cũ.` + (r.skipped.length ? ` Còn ${r.skipped.length} file chưa trả được: ${r.skipped[0].join(" – ")}` : ""), !r.skipped.length);
+    } catch (e) { b.disabled = false; fail(e); }
+  };
+  n.append(b);
+}
+async function scan() {
+  $("notes").replaceChildren();
+  await api("/api/scan", {folder: $("folder").value, level: $("level").value});
+  poll();
+}
+$("form").onsubmit = e => { e.preventDefault(); scan().catch(fail); };
+
+function render() {
+  const box = $("groups"); box.replaceChildren(); $("intro").hidden = true;
+  if (!data.groups.length) box.append(el("p", "", data.total ? `Đã xem ${data.total} ảnh, không có ảnh nào trùng hay gần giống nhau.` : "Thư mục này không có ảnh nào đọc được."));
+  data.groups.forEach((g, gi) => {
+    const sec = el("section", "group"), h = el("h2", "", `Nhóm ${gi + 1}`);
+    h.append(el("span", "", (g.kind === "copy" ? "Bản sao của cùng một ảnh" : "Ảnh gần giống nhau") + `, ${g.photos.length} ảnh`));
+    const all = el("button", "", "Giữ cả nhóm"); all.onclick = () => { skip[gi] = !skip[gi]; refresh(); };
+    h.append(all); sec.append(h);
+    const cards = el("div", "cards");
+    g.photos.forEach((p, pi) => {
+      const c = el("div", "card"), pic = el("button", "pic"), img = el("img");
+      img.loading = "lazy"; img.alt = "Phóng to " + p.name; img.src = src("thumb", p);
+      pic.append(img, el("i", "", p.score)); pic.onclick = () => view(gi, pi);
+      const info = el("div", "info");
+      info.append(el("div", "n", p.name), el("div", "d", `${p.width}×${p.height}, ${mb(p.size)}` + (p.extras.length ? `, kèm ${p.extras.join(", ")}` : "")), el("div", "", p.reasons.join(", ")));
+      const t = el("button", "toggle"); t.onclick = () => toggle(gi, p.id);
+      c.append(pic, info, t); cards.append(c);
+    });
+    sec.append(cards); box.append(sec);
+  });
+  $("bar").hidden = !data.groups.length;
+  refresh();
+}
+function toggle(gi, id) {
+  const k = keep[gi];
+  if (!k.has(id)) k.add(id);
+  else if (k.size > 1) k.delete(id);
+  else { $("sum").textContent = "Mỗi nhóm phải giữ ít nhất một ảnh. Hãy chọn ảnh khác để giữ trước."; return; }
+  refresh();
+}
+function rejected() { return data.groups.flatMap((g, gi) => skip[gi] ? [] : g.photos.filter(p => !keep[gi].has(p.id))); }
+function refresh() {
+  document.querySelectorAll(".group").forEach((sec, gi) => {
+    sec.classList.toggle("skip", skip[gi]);
+    sec.querySelector("h2 button").textContent = skip[gi] ? "Chọn lại" : "Giữ cả nhóm";
+    sec.querySelectorAll(".card").forEach((c, pi) => {
+      const on = keep[gi].has(data.groups[gi].photos[pi].id), t = c.querySelector(".toggle");
+      c.classList.toggle("keep", on || skip[gi]);
+      t.textContent = on || skip[gi] ? "Giữ" : "Loại"; t.disabled = skip[gi];
+      t.setAttribute("aria-label", `${data.groups[gi].photos[pi].name}: đang ${on ? "giữ" : "loại"}, bấm để đổi`);
+    });
+  });
+  const r = rejected();
+  $("sum").textContent = r.length ? `Sẽ chuyển ${r.length} ảnh (${mb(r.reduce((s, p) => s + p.size, 0))}) trong tổng số ${data.total} ảnh.` : "Không có ảnh nào bị loại.";
+  $("apply").disabled = !r.length;
+}
+$("apply").onclick = () => {
+  $("atitle").textContent = `Chuyển ${rejected().length} ảnh?`;
+  $("atext").textContent = `Ảnh sẽ nằm trong thư mục “_anh_da_loc” bên trong ${root}. Dung lượng chỉ được giải phóng khi bạn tự xoá thư mục đó.`;
+  $("ask").showModal();
+};
+$("ano").onclick = () => $("ask").close();
+$("ayes").onclick = async () => {
+  $("ask").close(); $("apply").disabled = true;
+  try {
+    const r = await api("/api/apply", {version: data.version, keep: keep.map((k, i) => skip[i] ? null : [...k])});
+    $("folder").value = root;
+    await scan();
+    if (r.moved.length) note(`Đã chuyển ${r.moved.length} file.`, true);
+    if (r.skipped.length) note(`Bỏ qua ${r.skipped.length} file: ${r.skipped[0].join(" – ")}`);
+  } catch (e) { refresh(); fail(e); }
+};
+
+let at = [0, 0];
+function view(gi, pi) {
+  const g = data.groups[gi]; pi = (pi + g.photos.length) % g.photos.length; at = [gi, pi];
+  const p = g.photos[pi], on = keep[gi].has(p.id);
+  if ($("big").dataset.id !== String(p.id)) { $("big").src = src("full", p); $("big").dataset.id = p.id; }
+  $("vtext").textContent = `${pi + 1}/${g.photos.length}  ${p.name}  (${p.score} điểm: ${p.reasons.join(", ")})`;
+  $("vkeep").textContent = on ? "Đang giữ" : "Đang loại, bấm để giữ"; $("vkeep").className = on ? "main" : "";
+  if (!$("view").open) $("view").showModal();
+}
+$("prev").onclick = () => view(at[0], at[1] - 1);
+$("next").onclick = () => view(at[0], at[1] + 1);
+$("vkeep").onclick = () => { toggle(at[0], data.groups[at[0]].photos[at[1]].id); view(...at); };
+$("vclose").onclick = () => $("view").close();
+$("view").onclose = () => { $("stage").classList.remove("zoom"); $("big").removeAttribute("src"); delete $("big").dataset.id; };
+$("view").onkeydown = e => { if (e.key === "ArrowLeft") $("prev").click(); if (e.key === "ArrowRight") $("next").click(); };
+const aim = e => { const b = $("stage").getBoundingClientRect(), i = $("big"); i.style.transformOrigin = `${(e.clientX - b.left - i.offsetLeft + $("stage").offsetLeft)}px ${(e.clientY - b.top - i.offsetTop + $("stage").offsetTop)}px`; };
+$("stage").onclick = e => { aim(e); $("stage").classList.toggle("zoom"); };
+$("stage").onmousemove = e => { if ($("stage").classList.contains("zoom")) aim(e); };
+
+async function browse(path) {
+  const d = await api("/api/dirs?path=" + encodeURIComponent(path));
+  $("where").textContent = d.path || "Máy tính này"; $("pick").disabled = !d.path; $("pick").dataset.path = d.path;
+  $("dirs").replaceChildren();
+  const add = (label, to) => { const b = el("button", "", label); b.onclick = () => browse(to).catch(e => { $("where").textContent = e.message; }); $("dirs").append(b); };
+  if (d.parent != null) add("↑ Lên một cấp", d.parent);
+  d.dirs.forEach(([n, p]) => add(n, p));
+  if (!$("picker").open) $("picker").showModal();
+}
+$("browse").onclick = () => browse($("folder").value).catch(() => browse("").catch(fail));
+$("pcancel").onclick = () => $("picker").close();
+$("pick").onclick = () => { $("folder").value = $("pick").dataset.path; $("picker").close(); };
+$("level").value = "vua";
+poll();
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+numpy>=2.1
+pillow>=11
+pillow-heif>=0.21
+onnxruntime>=1.20
+opencv-python-headless>=4.10
+# Nhận diện mắt nhắm / nụ cười. Không có bản cho Mac Intel: ở đó app vẫn chạy, chỉ bỏ qua phần này.
+ai-edge-litert>=2.1; sys_platform != "darwin" or platform_machine == "arm64"
