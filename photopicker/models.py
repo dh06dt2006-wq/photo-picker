@@ -63,7 +63,7 @@ def _download(url, part, progress):
     have = part.stat().st_size if part.exists() else 0
     request = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
     try:
-        response = urllib.request.urlopen(request, timeout=30)
+        response = urllib.request.urlopen(request, timeout=30)  # nosec B310: địa chỉ cố định trong MODELS
     except urllib.error.HTTPError as e:
         if e.code == 416:  # phần dở không khớp với file trên máy chủ
             part.unlink()

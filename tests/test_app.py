@@ -243,6 +243,15 @@ def test_every_supported_format_opens(tmp_path, name):
         assert got.convert("RGB").size == (60, 40)
 
 
+def test_risky_calls_stay_out():
+    """ImageMath có CVE-2026-137940 chưa vá; các lệnh còn lại dễ thành cửa cho mã độc."""
+    root = Path(__file__).parent.parent / "photopicker"
+    code = "\n".join(p.read_text(encoding="utf-8") for p in root.glob("*.py"))
+    for word in ("ImageMath", "import pickle", "eval(", "exec(", "os.system", "shell=True", "0.0.0.0"):
+        assert word not in code
+    assert all(url.startswith("https://") for url, _, _ in models.MODELS.values())
+
+
 def test_undo_ignores_tampered_list(album, pair):
     done = actions.move_rejected(album, [([pair[0]], [pair[1]])])
     outside = album.parent / "ngoai.jpg"

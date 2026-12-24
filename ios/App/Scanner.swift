@@ -1,0 +1,243 @@
+import Photos
+import PickerCore
+import PickerVision
+import SwiftUI
+
+struct GroupResult: Identifiable {
+    let group: PhotoGroup
+    let photos: [Photo]
+    let ranking: [Ranked]
+    var id: String { Plan.key(photos.map(\.id)) }
+}
+
+@MainActor
+final class Scanner: ObservableObject {
+    enum Phase: Equatable { case idle, scanning, done, deleting }
+
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var status = ""
+    @Published private(set) var fraction = 0.0
+    @Published private(set) var results: [GroupResult] = []
+    @Published private(set) var keep: [String: Set<String>] = [:]
+    @Published private(set) var scanned = 0
+    @Published private(set) var unreadable = 0
+    @Published private(set) var isSlowDelete = false
+    @Published var message: String?
+
+    private var task: Task<Void, Never>?
+    private var deletion = 0
+    private let store: Store?
+
+    init() {
+        let folder = URL.applicationSupportDirectory.appendingPathComponent("KetQua", isDirectory: true)
+        store = try? Store(folder: folder, version: Measurer.version)
+    }
+
+    // MARK: Quét
+
+    func scan(album: String?, period: Period, level: Level, allowCloud: Bool) {
+        guard phase != .scanning, phase != .deleting else { return }
+        phase = .scanning
+        status = "Đang mở thư viện ảnh…"
+        fraction = 0
+        results = []
+        message = nil
+        UIApplication.shared.isIdleTimerDisabled = true
+        task = Task {
+            do {
+                try await run(album: album, period: period, level: level, allowCloud: allowCloud)
+                phase = .done
+            } catch {
+                phase = .idle
+                message = "Đã dừng. Phần đã phân tích được lưu lại, bấm Quét ảnh để làm tiếp."
+            }
+            try? store?.flush()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+    }
+
+    func stop() { task?.cancel() }
+
+    private func run(album: String?, period: Period, level: Level, allowCloud: Bool) async throws {
+        let assets = await Task.detached { Library.assets(album: album, period: period) }.value
+        let store = store
+        var photos: [Photo] = []
+        unreadable = 0
+        photos.reserveCapacity(assets.count)
+        for start in stride(from: 0, to: assets.count, by: 8) {
+            try Task.checkCancellation()
+            try await cool()
+            let batch = Array(assets[start..<min(start + 8, assets.count)])
+            // Hai việc song song: đủ nhanh mà không làm máy nóng và đầy bộ nhớ.
+            let done = await withTaskGroup(of: [Photo].self) { group in
+                for part in [batch.prefix(batch.count / 2), batch.suffix(batch.count - batch.count / 2)] {
+                    group.addTask(priority: .userInitiated) {
+                        var out: [Photo] = []
+                        for asset in part { if let p = await Self.measure(asset, store, allowCloud) { out.append(p) } }
+                        return out
+                    }
+                }
+                return await group.reduce(into: [Photo]()) { $0 += $1 }
+            }
+            photos += done
+            unreadable += batch.count - done.count
+            fraction = Double(start + batch.count) / Double(assets.count) * 0.9
+            status = "Đang phân tích ảnh \(start + batch.count)/\(assets.count)"
+        }
+        scanned = photos.count
+        status = "Đang so sánh ảnh…"
+        if album == nil, period == .all {
+            let ids = Set(assets.map(\.localIdentifier))
+            try? await Task.detached { try store?.compact(keeping: ids) }.value
+        }
+        let all = photos
+        let work = Task.detached(priority: .userInitiated) { () throws -> [GroupResult] in
+            let groups = try Grouping.groups(all, level: level) { _ in try Task.checkCancellation() }
+            // Dung lượng file đọc khá chậm nên chỉ hỏi cho các ảnh nằm trong nhóm.
+            var sized = all
+            let members = groups.flatMap(\.members)
+            let assets = Library.fetch(members.map { all[$0].id })
+            for i in members { if let a = assets[all[i].id] { sized[i].bytes = Library.bytes(a) } }
+            return groups.map { g in
+                let ranking = Scoring.rank(g, in: sized)
+                return GroupResult(group: g, photos: ranking.map { sized[$0.index] }, ranking: ranking)
+            }
+        }
+        let found = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        keep = [:]
+        for r in found {
+            // PhotoGroup trỏ theo số thứ tự cũ nên tính gợi ý trên danh sách đã xếp hạng.
+            let local = PhotoGroup(members: Array(r.photos.indices), isCopy: r.group.isCopy, doubt: r.group.doubt)
+            let first = Ranked(index: 0, score: r.ranking[0].score, reasons: [])
+            let ids = Set(r.photos.map(\.id))
+            let saved = store?.choice(r.id)?.intersection(ids) ?? []
+            keep[r.id] = saved.isEmpty ? Plan.suggestedKeep(local, ranking: [first], in: r.photos) : saved
+        }
+        results = found
+        fraction = 1
+    }
+
+    /// Máy nóng thì chậm lại, rất nóng thì nghỉ.
+    private func cool() async throws {
+        while ProcessInfo.processInfo.thermalState == .critical {
+            status = "Máy đang nóng, tạm nghỉ một chút…"
+            try await Task.sleep(for: .seconds(5))
+        }
+        if ProcessInfo.processInfo.thermalState == .serious { try await Task.sleep(for: .milliseconds(600)) }
+    }
+
+    nonisolated private static func measure(_ asset: PHAsset, _ store: Store?, _ allowCloud: Bool) async -> Photo? {
+        let id = asset.localIdentifier, modified = asset.modificationDate
+        if let e = store?.entry(id, modified: modified), !(e.reduced && allowCloud) {
+            return Library.photo(asset, info: e.info, reduced: e.reduced)
+        }
+        if Task.isCancelled { return nil }
+        guard let (image, reduced) = await Library.image(asset, side: 1024, allowCloud: allowCloud) else { return nil }
+        return autoreleasepool {
+            guard let cg = image.upright, let info = try? Measurer.measure(cg) else { return nil }
+            try? store?.put(id, .init(modified: modified, reduced: reduced, info: info))
+            return Library.photo(asset, info: info, reduced: reduced)
+        }
+    }
+
+    // MARK: Chọn
+
+    func isKept(_ p: Photo, in r: GroupResult) -> Bool { keep[r.id]?.contains(p.id) ?? true }
+
+    func toggle(_ p: Photo, in r: GroupResult) {
+        var ids = keep[r.id] ?? []
+        if ids.contains(p.id) {
+            guard ids.count > 1 else {
+                message = "Mỗi nhóm phải giữ ít nhất một ảnh. Hãy chọn ảnh khác để giữ trước."
+                return
+            }
+            ids.remove(p.id)
+        } else {
+            ids.insert(p.id)
+        }
+        save(ids, r)
+    }
+
+    func keepAll(_ r: GroupResult) { save(Set(r.photos.map(\.id)), r) }
+
+    private func save(_ ids: Set<String>, _ r: GroupResult) {
+        keep[r.id] = ids
+        try? store?.setChoice(r.id, keep: ids)
+    }
+
+    var rejected: [Photo] { results.flatMap { r in r.photos.filter { !isKept($0, in: r) } } }
+
+    // MARK: Xoá
+
+    func deleteRejected() {
+        guard phase == .done else { return }
+        phase = .deleting
+        isSlowDelete = false
+        deletion += 1
+        let turn = deletion
+        // iOS có lỗi đôi khi không trả lời lệnh xoá; không để app kẹt mãi.
+        Task {
+            try? await Task.sleep(for: .seconds(45))
+            if phase == .deleting, turn == deletion { isSlowDelete = true }
+        }
+        Task {
+            let groups = results, keeps = groups.map { keep[$0.id] ?? [] }
+            let plan = await Task.detached { () -> Plan.Result in
+                let now = Library.fetch(groups.flatMap { $0.photos.map(\.id) })
+                return Plan.deletions(groups: groups.map(\.photos), keep: keeps, current: now.mapValues {
+                    .init(modified: $0.modificationDate, isFavorite: $0.isFavorite)
+                })
+            }.value
+            var note = plan.skipped > 0 ? " Để yên \(plan.skipped) ảnh vì đã thay đổi từ lúc quét." : ""
+            do {
+                if !plan.delete.isEmpty { try await Library.delete(plan.delete) }
+                note = "Đã chuyển \(plan.delete.count) ảnh vào Đã xoá gần đây." + note
+            } catch {
+                note = "Chưa xoá ảnh nào."
+            }
+            guard turn == deletion else { return }
+            finishDelete(note)
+        }
+    }
+
+    func giveUpWaiting() {
+        deletion += 1
+        finishDelete("iOS chưa trả lời lệnh xoá. Hãy mở app Ảnh để xem ảnh đã được xoá chưa.")
+    }
+
+    /// Hỏi lại thư viện xem ảnh nào thật sự còn, không đoán theo kết quả của lệnh xoá.
+    private func finishDelete(_ note: String) {
+        let alive = Set(Library.fetch(results.flatMap { $0.photos.map(\.id) }).keys)
+        results = results.compactMap { r in
+            if r.photos.allSatisfy({ alive.contains($0.id) }) { return r }
+            let left = r.photos.map(\.id).filter(alive.contains)
+            // Các ảnh còn lại là ảnh bạn đã chọn giữ, lần quét sau đừng hỏi lại.
+            if left.count > 1 { try? store?.setChoice(Plan.key(left), keep: Set(left)) }
+            return nil
+        }
+        message = note
+        phase = .done
+    }
+
+    func eraseData() {
+        guard phase != .scanning, phase != .deleting else { return }
+        try? store?.eraseAll()
+        results = []
+        keep = [:]
+        phase = .idle
+        message = "Đã xoá dữ liệu phân tích của app. Ảnh của bạn không bị ảnh hưởng."
+    }
+}
+
+extension UIImage {
+    /// CGImage đã xoay đúng chiều.
+    var upright: CGImage? {
+        if imageOrientation == .up, let cgImage { return cgImage }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let pixels = CGSize(width: size.width * scale, height: size.height * scale)
+        return UIGraphicsImageRenderer(size: pixels, format: format).image { _ in
+            draw(in: CGRect(origin: .zero, size: pixels))
+        }.cgImage
+    }
+}

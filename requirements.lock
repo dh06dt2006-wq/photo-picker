@@ -20,10 +20,12 @@ ai-edge-litert==2.5.0 ; platform_machine == 'arm64' or sys_platform != 'darwin' 
     --hash=sha256:e60b8fbce0cd9b9fa2751500951d14ea0a3f845a4fec8ccaf250ffbc2b66c68c \
     --hash=sha256:fc5e4d4061623ca6a4295b259dd5b69fbd348bbaad7c90d68c06d31ced735968
     # via -r requirements.txt
-backports-strenum==1.3.1 ; platform_machine == 'arm64' or sys_platform != 'darwin' \
-    --hash=sha256:77c52407342898497714f0596e86188bb7084f89063226f4ba66863482f42414 \
-    --hash=sha256:cdcfe36dc897e2615dc793b7d3097f54d359918fc448754a517e6f23044ccf83
-    # via ai-edge-litert
+backports-strenum==1.2.8 ; platform_machine == 'arm64' or sys_platform != 'darwin' \
+    --hash=sha256:4dd47365fd427ac8028aeb1ad3628ea38e67c4d0336ceebd5c0f113e0c487ce9 \
+    --hash=sha256:fc297cb26971f7d5e15a478a06a78575197f81daea47975771b1aae996dcccf4
+    # via
+    #   -r requirements.txt
+    #   ai-edge-litert
 colorama==0.4.6 ; sys_platform == 'win32' \
     --hash=sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44 \
     --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6

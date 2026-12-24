@@ -1,0 +1,76 @@
+name: iPhone
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  SAMPLES: ${{ github.workspace }}/.samples
+jobs:
+  core:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: No networking code in the app
+        run: |
+          if grep -rnE "URLSession|URLRequest|NWConnection|import (Network|WebKit|CFNetwork)|CFSocket|CFStream|https?://|Data\(contentsOf: URL\(string" ios/App ios/Core/Sources --include=*.swift; then exit 1; fi
+          if grep -n "NSAppTransportSecurity" ios/project.yml; then exit 1; fi
+      - name: Sample photos
+        run: sh ios/samples.sh "$SAMPLES"
+      - run: swift test -c release -Xswiftc -enable-testing --package-path ios/Core 2>&1 | grep -vE "^\[|passed \(|started" 
+        shell: bash -eo pipefail {0}
+  app:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Generate project
+        run: brew install -q xcodegen && cd ios && xcodegen generate
+      - name: Unsigned app for sideloading
+        shell: bash -eo pipefail {0}
+        run: |
+          xcodebuild -project ios/LocAnh.xcodeproj -scheme LocAnh -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | grep -E "error:|warning: .*swift|BUILD"
+          APP=ios/build/Build/Products/Release-iphoneos/LocAnh.app
+          if otool -L "$APP/LocAnh" | grep -E "CFNetwork|/Network.framework|WebKit"; then echo "linked networking"; exit 1; fi
+          mkdir Payload && cp -R "$APP" Payload/ && zip -qry LocAnh-unsigned.ipa Payload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: LocAnh-unsigned, path: LocAnh-unsigned.ipa }
+      - name: Run the app in the simulator
+        shell: bash -eo pipefail {0}
+        run: |
+          sh ios/samples.sh "$SAMPLES"
+          ID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot $ID && xcrun simctl bootstatus $ID -b >/dev/null
+          xcodebuild -project ios/LocAnh.xcodeproj -scheme LocAnh -destination "id=$ID" -derivedDataPath ios/build build-for-testing 2>&1 | grep -E "error:|BUILD"
+          cd "$SAMPLES"
+          sips -Z 400 home.jpg --out home-nho.jpg >/dev/null
+          sips -Z 400 fruits.jpg --out fruits-nho.jpg >/dev/null
+          xcrun simctl addmedia $ID *.jpg
+          cd - >/dev/null
+          xcrun simctl install $ID ios/build/Build/Products/Debug-iphonesimulator/LocAnh.app
+          xcrun simctl privacy $ID grant photos com.local.locanh
+          set +e
+          xcodebuild -project ios/LocAnh.xcodeproj -scheme LocAnh -destination "id=$ID" -derivedDataPath ios/build \
+            -resultBundlePath kq.xcresult test-without-building > log.txt 2>&1
+          CODE=$?
+          grep -E "error:|Test Case|TEST" log.txt | cut -c1-3000
+          xcrun xcresulttool export attachments --path kq.xcresult --output-path anh >/dev/null
+          exit $CODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: anh-chup-man-hinh, path: anh, if-no-files-found: ignore }
+      - name: Screenshots in the log
+        if: always()
+        run: |
+          cd anh || exit 0
+          for f in *.png; do sips -Z 900 -s format jpeg -s formatOptions 55 "$f" --out s.jpg >/dev/null; echo "SHOT $(base64 -i s.jpg | tr -d '\n')"; done

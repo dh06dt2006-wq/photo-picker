@@ -52,5 +52,7 @@ jobs:
           persist-credentials: false
       - name: Known vulnerabilities in dependencies
         run: |
-          pipx run pip-audit==2.9.0 --require-hashes --disable-pip -r requirements.lock
-          pipx run bandit==1.8.6 -q -r photopicker -ll
+          # CVE-2026-137940 chỉ nằm trong PIL.ImageMath, app không dùng (có test canh việc này).
+          # Bỏ ngoại lệ khi Pillow ra bản vá.
+          pipx run pip-audit --require-hashes --disable-pip -r requirements.lock --ignore-vuln CVE-2026-137940
+          pipx run bandit -q -r photopicker -ll

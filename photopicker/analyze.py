@@ -207,7 +207,8 @@ class Cache:
                             "embedding BLOB, tiny BLOB, thumb BLOB, used INTEGER)")
             self.db.execute("CREATE TABLE IF NOT EXISTS choices (key TEXT PRIMARY KEY, keep TEXT, used INTEGER)")
             for table in ("photos2", "choices"):
-                self.db.execute(f"DELETE FROM {table} WHERE used < ?", (self.today - CACHE_DAYS,))
+                self.db.execute(f"DELETE FROM {table} WHERE used < ?",  # nosec B608: tên bảng cố định
+                                (self.today - CACHE_DAYS,))
 
     @staticmethod
     def _stamp(p, tag):
