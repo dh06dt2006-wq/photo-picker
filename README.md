@@ -7,7 +7,7 @@ App chạy **ngay trên máy của bạn**: gom các ảnh trùng hoặc gần g
 
 ## Cài và chạy
 
-Cần [Python 3.11 trở lên](https://www.python.org/downloads/) và khoảng 1 GB ổ đĩa. Không cần card đồ hoạ.
+Cần [Python](https://www.python.org/downloads/) 3.11 đến 3.14 (nên dùng 3.13) và khoảng 1 GB ổ đĩa. Không cần card đồ hoạ.
 
 - **Mac / Linux:** `./chay.sh`
 - **Windows:** bấm đúp `chay.bat`
