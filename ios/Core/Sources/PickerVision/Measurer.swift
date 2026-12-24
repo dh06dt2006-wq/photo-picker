@@ -62,14 +62,20 @@ public enum Measurer {
     private static func faces(_ marked: [VNFaceObservation], _ scored: [VNFaceObservation], size: CGSize) -> [Face] {
         func area(_ f: VNFaceObservation) -> CGFloat { f.boundingBox.width * f.boundingBox.height }
         let largest = marked.map(area).max() ?? 0
-        return marked.filter { area($0) >= 0.25 * largest }.sorted { area($0) > area($1) }.prefix(12).map { face in
-            let match = scored.first { $0.boundingBox.contains(CGPoint(x: face.boundingBox.midX, y: face.boundingBox.midY)) }
+        let main = marked.filter { area($0) >= 0.25 * largest }.sorted { area($0) > area($1) }.prefix(12)
+        return main.map { (face: VNFaceObservation) -> Face in
+            let center = CGPoint(x: face.boundingBox.midX, y: face.boundingBox.midY)
+            let match = scored.first { $0.boundingBox.contains(center) }
             // Mặt quá nhỏ thì vị trí mí mắt không đáng tin.
             let big = face.boundingBox.width * size.width >= 60
-            let eyes = big ? [face.landmarks?.leftEye, face.landmarks?.rightEye].compactMap { $0 }
-                .compactMap { openness($0.pointsInImage(imageSize: size)) } : []
-            return Face(eyes: eyes.isEmpty ? nil : eyes.reduce(0, +) / Double(eyes.count),
-                        quality: match?.faceCaptureQuality.map(Double.init))
+            var eyes: [Double] = []
+            if big, let marks = face.landmarks {
+                for region in [marks.leftEye, marks.rightEye] {
+                    if let region, let open = openness(region.pointsInImage(imageSize: size)) { eyes.append(open) }
+                }
+            }
+            let average: Double? = eyes.isEmpty ? nil : eyes.reduce(0, +) / Double(eyes.count)
+            return Face(eyes: average, quality: match?.faceCaptureQuality.map { Double($0) })
         }
     }
 
@@ -85,7 +91,10 @@ public enum Measurer {
             }
         }
         guard points.count >= 4, best > 0 else { return nil }
-        let sides = points.map { Double((b.x - a.x) * ($0.y - a.y) - (b.y - a.y) * ($0.x - a.x)) / best }
+        let dx = Double(b.x - a.x), dy = Double(b.y - a.y)
+        let sides = points.map { (p: CGPoint) -> Double in
+            (dx * Double(p.y - a.y) - dy * Double(p.x - a.x)) / best
+        }
         return (sides.max()! - sides.min()!) / best
     }
 
