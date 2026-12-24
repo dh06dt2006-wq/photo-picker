@@ -183,7 +183,7 @@ def test_download_permission_does_not_leak_to_other_threads():
 
 
 @needs_models
-@pytest.mark.skipif(not shutil.which("strace"), reason="cần strace (Linux)")
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("strace"), reason="cần strace của Linux")
 def test_whole_scan_opens_no_network_socket(album, tmp_path):
     """Soi cả thư viện viết bằng C++ mà khoá mạng của Python không với tới."""
     save(album / "a.jpg", scene(1))

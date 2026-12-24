@@ -1,6 +1,8 @@
 # Lọc ảnh trùng 📷
 
-App chạy **ngay trên máy tính của bạn**: gom các ảnh trùng hoặc gần giống nhau thành nhóm, rồi dùng AI chấm điểm để
+Có hai bản: **máy tính** (hướng dẫn ở trang này) và **[iPhone](ios/README.md)**.
+
+App chạy **ngay trên máy của bạn**: gom các ảnh trùng hoặc gần giống nhau thành nhóm, rồi dùng AI chấm điểm để
 đề xuất ảnh đẹp nhất nên giữ. Ảnh không được gửi đi đâu.
 
 ## Cài và chạy
@@ -15,6 +17,7 @@ Lần đầu app tự cài thư viện, rồi tải model (khoảng 360 MB) khi 
 1. Bấm **Chọn thư mục…** rồi **Quét ảnh**.
 2. Xem từng nhóm. Ảnh viền xanh là ảnh app đề xuất giữ. Bấm **Giữ / Loại** để đổi, bấm vào ảnh để phóng to và so sánh.
 3. Bấm **Chuyển ảnh bị loại**. Ảnh được chuyển vào thư mục `_anh_da_loc` nằm trong thư mục ảnh.
+   Nhóm nào app chưa chắc chắn thì mặc định giữ hết, bạn tự chọn. Lựa chọn được nhớ lại nếu bạn đóng app giữa chừng.
 4. Đổi ý thì bấm **Hoàn tác**. Hài lòng rồi thì tự xoá thư mục `_anh_da_loc` để lấy lại dung lượng.
 
 ### Dùng bằng dòng lệnh
@@ -31,6 +34,7 @@ Lần đầu app tự cài thư viện, rồi tải model (khoảng 360 MB) khi 
 
 **Gom nhóm.** Mỗi ảnh được model CLIP biến thành một vector mô tả nội dung. Hai ảnh có vector rất gần nhau còn phải qua
 một bước kiểm tra nữa: khớp hình học (ORB), hoặc cùng có mặt người và chụp cách nhau không quá 20 giây.
+Bản sao bị xoay hoặc lật gương cũng được nhận ra.
 Ảnh chụp màn hình chỉ được gom khi là bản sao thật, vì các ảnh chụp cùng một app trông rất giống nhau.
 
 **Chấm điểm** (so với các ảnh khác trong cùng nhóm, nên không so điểm giữa hai nhóm):
@@ -53,12 +57,13 @@ Trọng số nằm ở đầu `photopicker/score.py`, ngưỡng gom nhóm ở đ
 - Mỗi nhóm luôn còn ít nhất một ảnh. Ảnh đã bị sửa hoặc ảnh định giữ đã mất kể từ lúc quét thì cả nhóm được để yên.
 - File đi kèm cùng tên (video Live Photo, RAW, `.xmp`, `.aae`) được chuyển cùng ảnh, trừ khi còn ảnh cùng tên ở lại.
 - Không đụng vào thư viện của Apple Photos (`.photoslibrary`) và Lightroom. Muốn lọc thì xuất ảnh ra thư mục thường.
-- Giao diện chỉ mở trên `127.0.0.1` và cần mã riêng trong đường dẫn, nên trang web khác không đọc được ảnh.
+
+Phần chống lộ dữ liệu được mô tả trong [BAO-MAT.md](BAO-MAT.md).
 
 ## Hạn chế
 
-- Điểm thẩm mỹ là ý kiến của một model, hãy xem lại trước khi chuyển. Người đeo kính râm hay đang cười híp mắt có thể bị đoán sai.
-- Chưa gom được ảnh bị lật gương, hoặc bị xoay mà không có thông tin EXIF.
+- Điểm thẩm mỹ là ý kiến của một model, hãy xem lại trước khi chuyển. Người đang cười híp mắt có thể bị đoán là nhắm mắt.
+- Ảnh cùng cảnh nhưng bị cắt hay nghiêng nhiều, lại không còn giờ chụp, có thể bị bỏ sót: khi phân vân app chọn không gom.
 - Mac Intel không có thư viện nhận diện mắt nhắm và nụ cười, app vẫn chạy nhưng bỏ qua hai mục này.
 - Chưa đọc trực tiếp ảnh RAW và chưa xử lý video.
 
@@ -68,7 +73,8 @@ xoá `cache.sqlite` ở đó lúc nào cũng được.
 ## Phát triển
 
 ```sh
-.venv/bin/python -m pip install pytest && .venv/bin/python -m pytest
+.venv/bin/python -m pip install --require-hashes -r requirements-dev.lock
+.venv/bin/python -m pytest
 ```
 
 | File | Việc |
@@ -78,6 +84,14 @@ xoá `cache.sqlite` ở đó lúc nào cũng được.
 | `photopicker/group.py` | Gom nhóm |
 | `photopicker/score.py` | Chấm điểm, chọn ảnh |
 | `photopicker/actions.py` | Chuyển ảnh, hoàn tác |
+| `photopicker/netguard.py` | Khoá kết nối ra ngoài máy |
+| `tools/danh_gia.py` | Đo độ chính xác từ file "Xuất số liệu" |
+| `ios/` | App iPhone |
 | `photopicker/server.py`, `web/index.html` | Giao diện |
+
+Thêm thư viện thì sửa `requirements.txt` rồi tạo lại hai file `.lock` bằng `uv pip compile --universal --generate-hashes`.
+
+**Đo trên 4.000 ảnh** (3.000 ảnh khác nhau của bộ Imagenette, thêm 4 biến thể cho 250 ảnh), mức "Gom vừa phải": tìm đủ 250/250
+bản thu nhỏ, 250/250 bản xoay, 250/250 bản lật gương, 192/250 bản bị cắt và nghiêng; 3 nhóm có lẫn ảnh khác nguồn.
 
 Không dùng gói `mediapipe` vì nó có sẵn phần gửi thống kê về Google; app chạy thẳng file model bằng LiteRT.
