@@ -24,7 +24,7 @@ jobs:
           if grep -rnE "URLSession|URLRequest|NWConnection|import (Network|WebKit|CFNetwork)|CFSocket|CFStream|https?://|Data\(contentsOf: URL\(string" ios/App ios/Core/Sources --include=*.swift; then exit 1; fi
           if grep -n "NSAppTransportSecurity" ios/project.yml; then exit 1; fi
       - name: Sample photos
-        run: sh ios/samples.sh "$SAMPLES"
+        run: sh ios/samples.sh "$SAMPLES" && sh ios/samples_nguoi.sh "$SAMPLES"
       - run: swift test -c release -Xswiftc -enable-testing --package-path ios/Core 2>&1 | grep -vE "^\[|passed \(|started" 
         shell: bash -eo pipefail {0}
   app:

@@ -1,0 +1,165 @@
+import CoreGraphics
+import CoreML
+import Foundation
+import PickerCore
+import Vision
+
+/// Tìm khuôn mặt bằng Vision rồi đổi mỗi mặt thành 128 số bằng model SFace đi kèm app. Không dùng mạng.
+public final class FaceReader: @unchecked Sendable {
+    /// Đổi khi cách đọc thay đổi, để đọc lại từ đầu.
+    public static let version = "1"
+    /// Cỡ ảnh nên đưa vào.
+    public static let imageSide: CGFloat = 1600
+    static let minFace = 40.0
+
+    public enum Failure: Error { case wrongAnswer }
+
+    private let model: MLModel
+
+    /// - Parameter url: file .mlmodelc trong app. Test đưa .mlpackage thì biên dịch tại chỗ.
+    public init(model url: URL) throws {
+        let compiled = url.pathExtension == "mlmodelc" ? url : try MLModel.compileModel(at: url)
+        let configuration = MLModelConfiguration()
+        #if targetEnvironment(simulator)
+        configuration.computeUnits = .cpuOnly
+        #endif
+        model = try MLModel(contentsOf: compiled, configuration: configuration)
+        // Model phải cho đúng đáp án của bản gốc trên chính máy này, nếu không thì không dùng.
+        guard try selfCheck() > 0.99 else { throw Failure.wrongAnswer }
+    }
+
+    func selfCheck() throws -> Float {
+        var pixels = [Float](repeating: 0, count: 3 * 112 * 112)
+        for c in 0..<3 { for y in 0..<112 { for x in 0..<112 {
+            pixels[(c * 112 + y) * 112 + x] = Float((x * (c + 2) + y * 3 + x * y / 16) % 256)
+        } } }
+        guard let v = try vector(pixels) else { return 0 }
+        return zip(v, FaceReference.vector).reduce(0) { $0 + $1.0 * $1.1 / 10000 }
+    }
+
+    /// - Parameter pixels: ảnh mặt RGB 112×112, xếp lần lượt từng màu, giá trị 0...255.
+    func vector(_ pixels: [Float]) throws -> [Float]? {
+        let input = try MLMultiArray(shape: [1, 3, 112, 112], dataType: .float32)
+        input.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, _ in
+            for i in 0..<min(buffer.count, pixels.count) { buffer[i] = pixels[i] }
+        }
+        let out = try model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["face": input]))
+        guard let a = out.featureValue(for: "vector")?.multiArrayValue, a.count == 128 else { return nil }
+        let v = (0..<128).map { a[$0].floatValue }
+        let length = v.reduce(0) { $0 + $1 * $1 }.squareRoot()
+        return length.isFinite && length > 1e-6 ? v.map { $0 / length } : nil
+    }
+
+    public func read(_ image: CGImage) throws -> [FaceRecord] {
+        let size = CGSize(width: image.width, height: image.height)
+        let landmarks = VNDetectFaceLandmarksRequest(), quality = VNDetectFaceCaptureQualityRequest()
+        try Measurer.run([landmarks], on: image)
+        try? Measurer.run([quality], on: image)
+        var out: [FaceRecord] = []
+        for found in landmarks.results ?? [] {
+            let box = found.boundingBox
+            let side = Double(min(box.width * size.width, box.height * size.height))
+            guard side >= Self.minFace, let marks = found.landmarks, let points = Self.fivePoints(marks, size),
+                  let pixels = Self.aligned(image, points), let v = try vector(pixels) else { continue }
+            let face = Measurer.face(found, quality.results ?? [], size: size)
+            // Mặt nhìn thẳng thì mũi cách đều hai mắt.
+            let a = hypot(points[2].x - points[0].x, points[2].y - points[0].y)
+            let b = hypot(points[2].x - points[1].x, points[2].y - points[1].y)
+            let frontal = Double(min(a, b) / max(a, b, 1e-6)), sharp = Self.sharpness(pixels)
+            let trust = Double(found.confidence)
+            out.append(FaceRecord(
+                x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height,
+                good: side >= 56 && frontal >= 0.5 && sharp >= 40 && trust >= 0.5,
+                quality: trust * frontal * min(1, side / 160) * min(1, sharp / 300),
+                vector: v.withUnsafeBytes { Data($0) }, face: face))
+        }
+        return out
+    }
+
+    // MARK: Nắn khuôn mặt về cùng một tư thế
+
+    /// Vị trí chuẩn của SFace: mắt, mắt, mũi, hai khoé miệng (gốc ở góc trên bên trái, ảnh 112×112).
+    static let template = [CGPoint(x: 38.2946, y: 51.6963), CGPoint(x: 73.5318, y: 51.5014), CGPoint(x: 56.0252, y: 71.7366),
+                           CGPoint(x: 41.5493, y: 92.3655), CGPoint(x: 70.7299, y: 92.2041)]
+
+    /// Năm điểm trên mặt, gốc ở góc dưới bên trái như Vision; "bên trái" là bên trái của khuôn mặt đang nhìn thẳng đứng.
+    static func fivePoints(_ marks: VNFaceLandmarks2D, _ size: CGSize) -> [CGPoint]? {
+        func points(_ r: VNFaceLandmarkRegion2D?) -> [CGPoint] { r?.pointsInImage(imageSize: size) ?? [] }
+        func center(_ p: [CGPoint]) -> CGPoint {
+            CGPoint(x: p.map(\.x).reduce(0, +) / CGFloat(p.count), y: p.map(\.y).reduce(0, +) / CGFloat(p.count))
+        }
+        let left = points(marks.leftEye), right = points(marks.rightEye), lips = points(marks.outerLips)
+        let nose = points(marks.noseCrest)
+        guard !left.isEmpty, !right.isEmpty, lips.count > 2, !nose.isEmpty else { return nil }
+        return arrange(center(left), center(right), nose: nose, lips: lips)
+    }
+
+    static func arrange(_ first: CGPoint, _ second: CGPoint, nose: [CGPoint], lips: [CGPoint]) -> [CGPoint]? {
+        var a = first, b = second
+        let mouth = CGPoint(x: lips.map(\.x).reduce(0, +) / CGFloat(lips.count), y: lips.map(\.y).reduce(0, +) / CGFloat(lips.count))
+        let middle = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        // Mặt có thể xoay bất kỳ: chọn thứ tự hai mắt sao cho miệng nằm phía dưới.
+        if (b.x - a.x) * (mouth.y - middle.y) - (b.y - a.y) * (mouth.x - middle.x) > 0 { swap(&a, &b) }
+        let d = hypot(b.x - a.x, b.y - a.y)
+        guard d > 1 else { return nil }
+        let along = { (p: CGPoint) in ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / d }
+        let tip = nose.max { hypot($0.x - middle.x, $0.y - middle.y) < hypot($1.x - middle.x, $1.y - middle.y) }!
+        return [a, b, tip, lips.min { along($0) < along($1) }!, lips.max { along($0) < along($1) }!]
+    }
+
+    /// Phép xoay, phóng, dời khớp nhất từ năm điểm sang vị trí chuẩn (không lật gương).
+    static func transform(_ p: [CGPoint]) -> CGAffineTransform? {
+        let q = template.map { CGPoint(x: $0.x + 0.5, y: 111.5 - $0.y) }  // đổi sang gốc dưới bên trái
+        let n = CGFloat(p.count)
+        guard p.count == q.count else { return nil }
+        let pm = CGPoint(x: p.map(\.x).reduce(0, +) / n, y: p.map(\.y).reduce(0, +) / n)
+        let qm = CGPoint(x: q.map(\.x).reduce(0, +) / n, y: q.map(\.y).reduce(0, +) / n)
+        var re: CGFloat = 0, im: CGFloat = 0, norm: CGFloat = 0
+        for (s, t) in zip(p, q) {
+            let (sx, sy, tx, ty) = (s.x - pm.x, s.y - pm.y, t.x - qm.x, t.y - qm.y)
+            re += sx * tx + sy * ty
+            im += sx * ty - sy * tx
+            norm += sx * sx + sy * sy
+        }
+        guard norm > 0 else { return nil }
+        re /= norm
+        im /= norm
+        return CGAffineTransform(a: re, b: im, c: -im, d: re, tx: qm.x - re * pm.x + im * pm.y, ty: qm.y - im * pm.x - re * pm.y)
+    }
+
+    static func aligned(_ image: CGImage, _ points: [CGPoint]) -> [Float]? {
+        guard let t = transform(points) else { return nil }
+        let side = 112
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        let ok = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            guard let c = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            else { return false }
+            c.interpolationQuality = .medium
+            c.concatenate(t)
+            c.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        guard ok else { return nil }
+        var out = [Float](repeating: 0, count: 3 * side * side)
+        for i in 0..<side * side { for c in 0..<3 { out[c * side * side + i] = Float(bytes[i * 4 + c]) } }
+        return out
+    }
+
+    /// Phương sai Laplacian của ảnh mặt đã nắn, như bản máy tính.
+    static func sharpness(_ rgb: [Float]) -> Double {
+        let n = 112, plane = n * n
+        let g = (0..<plane).map { 0.299 * rgb[$0] + 0.587 * rgb[plane + $0] + 0.114 * rgb[2 * plane + $0] }
+        var sum = 0.0, squares = 0.0, count = 0.0
+        for y in 1..<n - 1 {
+            for x in 1..<n - 1 {
+                let i = y * n + x
+                let v = Double(g[i - 1] + g[i + 1] + g[i - n] + g[i + n] - 4 * g[i])
+                sum += v
+                squares += v * v
+                count += 1
+            }
+        }
+        return squares / count - (sum / count) * (sum / count)
+    }
+}

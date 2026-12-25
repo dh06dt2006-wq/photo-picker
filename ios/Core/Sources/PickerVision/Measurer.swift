@@ -92,7 +92,7 @@ public enum Measurer {
             isTextual: area > 0.12)
     }
 
-    private static func run(_ requests: [VNRequest], on image: CGImage) throws {
+    static func run(_ requests: [VNRequest], on image: CGImage) throws {
         #if targetEnvironment(simulator)
         // Máy ảo không có Neural Engine.
         for request in requests {
@@ -118,20 +118,22 @@ public enum Measurer {
         func area(_ f: VNFaceObservation) -> CGFloat { f.boundingBox.width * f.boundingBox.height }
         let largest = marked.map(area).max() ?? 0
         let main = marked.filter { area($0) >= 0.25 * largest }.sorted { area($0) > area($1) }.prefix(12)
-        return main.map { (face: VNFaceObservation) -> Face in
-            let center = CGPoint(x: face.boundingBox.midX, y: face.boundingBox.midY)
-            let match = scored.first { $0.boundingBox.contains(center) }
-            // Mặt quá nhỏ thì vị trí mí mắt không đáng tin.
-            let big = face.boundingBox.width * size.width >= 60
-            var eyes: [Double] = []
-            if big, let marks = face.landmarks {
-                for region in [marks.leftEye, marks.rightEye] {
-                    if let region, let open = openness(region.pointsInImage(imageSize: size)) { eyes.append(open) }
-                }
+        return main.map { face($0, scored, size: size) }
+    }
+
+    static func face(_ face: VNFaceObservation, _ scored: [VNFaceObservation], size: CGSize) -> Face {
+        let center = CGPoint(x: face.boundingBox.midX, y: face.boundingBox.midY)
+        let match = scored.first { $0.boundingBox.contains(center) }
+        // Mặt quá nhỏ thì vị trí mí mắt không đáng tin.
+        let big = face.boundingBox.width * size.width >= 60
+        var eyes: [Double] = []
+        if big, let marks = face.landmarks {
+            for region in [marks.leftEye, marks.rightEye] {
+                if let region, let open = openness(region.pointsInImage(imageSize: size)) { eyes.append(open) }
             }
-            let average: Double? = eyes.isEmpty ? nil : eyes.reduce(0, +) / Double(eyes.count)
-            return Face(eyes: average, quality: match?.faceCaptureQuality.map { Double($0) })
         }
+        let average: Double? = eyes.isEmpty ? nil : eyes.reduce(0, +) / Double(eyes.count)
+        return Face(eyes: average, quality: match?.faceCaptureQuality.map { Double($0) })
     }
 
     /// Chiều cao mắt chia chiều dài mắt, đổi ra 0 (nhắm) ... 1 (mở).

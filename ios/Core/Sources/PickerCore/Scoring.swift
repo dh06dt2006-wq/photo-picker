@@ -16,7 +16,12 @@ public enum Scoring {
     static let closedEyes = 0.35
 
     /// Xếp ảnh trong một nhóm từ tốt nhất đến kém nhất.
-    public static func rank(_ group: PhotoGroup, in photos: [Photo]) -> [Ranked] {
+    /// - Parameter named: mặt của những người đã đặt tên trong từng ảnh. Nhóm nào có họ thì chỉ xét mặt của họ.
+    public static func rank(_ group: PhotoGroup, in photos: [Photo], named: [String: [Face]] = [:]) -> [Ranked] {
+        var photos = photos
+        if !named.isEmpty, group.members.contains(where: { named[photos[$0].id] != nil }) {
+            for i in group.members { photos[i].info.faces = named[photos[i].id] ?? [] }
+        }
         let items = group.members.map { ($0, photos[$0]) }
         let maxPixels = items.map(\.1.pixels).max() ?? 1
         if group.isCopy {
