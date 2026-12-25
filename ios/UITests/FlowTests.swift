@@ -10,7 +10,12 @@ final class FlowTests: XCTestCase {
         shot("1-dau")
         app.buttons["scan"].tap()
 
-        XCTAssertTrue(app.staticTexts["group1"].waitForExistence(timeout: 180), app.debugDescription)
+        // Máy ảo không có chip AI nên quét chậm hơn máy thật nhiều.
+        for _ in 0..<14 where !app.staticTexts["group1"].waitForExistence(timeout: 30) {
+            print("CHECK", app.staticTexts.allElementsBoundByIndex.map(\.label))
+        }
+        shot("2-truoc")
+        XCTAssertTrue(app.staticTexts["group1"].exists)
         sleep(3)
         shot("2-ketqua")
 

@@ -132,12 +132,30 @@ final class Scanner: ObservableObject {
             return Library.photo(asset, info: e.info, reduced: e.reduced)
         }
         if Task.isCancelled { return nil }
-        guard let (image, reduced) = await Library.image(asset, side: 1024, allowCloud: allowCloud) else { return nil }
+        let start = Date()
+        guard let (image, reduced) = await Library.image(asset, side: 1024, allowCloud: allowCloud) else {
+            debug("không lấy được ảnh")
+            return nil
+        }
+        let loaded = Date()
         return autoreleasepool {
-            guard let cg = image.upright, let info = try? Measurer.measure(cg) else { return nil }
+            guard let cg = image.upright else { return nil }
+            let info: Measurements
+            do { info = try Measurer.measure(cg) } catch {
+                debug("không đo được: \(error)")
+                return nil
+            }
+            debug("lấy \(loaded.timeIntervalSince(start)) s, đo \(Date().timeIntervalSince(loaded)) s")
             try? store?.put(id, .init(modified: modified, reduced: reduced, info: info))
             return Library.photo(asset, info: info, reduced: reduced)
         }
+    }
+
+    /// Chỉ ghi nhật ký trong bản thử, bản cài thật không ghi gì.
+    nonisolated private static func debug(_ text: @autoclosure () -> String) {
+        #if DEBUG
+        NSLog("LOCANH %@", text())
+        #endif
     }
 
     // MARK: Chọn
