@@ -60,13 +60,12 @@ jobs:
           sips -Z 400 fruits.jpg --out fruits-nho.jpg >/dev/null
           xcrun simctl addmedia $ID *.jpg
           cd - >/dev/null
-          xcrun simctl install $ID ios/build/Build/Products/Debug-iphonesimulator/LocAnh.app
-          xcrun simctl privacy $ID grant photos com.local.locanh
           set +e
           xcodebuild -project ios/LocAnh.xcodeproj -scheme LocAnh -destination "id=$ID" -derivedDataPath ios/build \
             -resultBundlePath kq.xcresult test-without-building > log.txt 2>&1
           CODE=$?
           grep -E "error:|Test Case|TEST|^CHECK" log.txt | cut -c1-3000
+          grep -A150 "error:" log.txt | grep -E "Button|Alert|Sheet|StaticText" | cut -c1-200 | head -60
           xcrun simctl spawn $ID log show --last 15m --style compact --predicate 'process == "LocAnh" AND eventMessage CONTAINS "LOCANH"' | cut -c1-400 | head -60
           xcrun xcresulttool export attachments --path kq.xcresult --output-path anh >/dev/null
           exit $CODE

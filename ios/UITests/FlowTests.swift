@@ -10,9 +10,16 @@ final class FlowTests: XCTestCase {
         shot("1-dau")
         app.buttons["scan"].tap()
 
+        // iOS hỏi quyền xem ảnh ở lần quét đầu tiên.
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = system.buttons["Allow Full Access"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 30), system.debugDescription)
+        shot("1-quyen")
+        allow.tap()
+
         // Máy ảo không có chip AI nên quét chậm hơn máy thật nhiều.
         for _ in 0..<14 where !app.staticTexts["group1"].waitForExistence(timeout: 30) {
-            print("CHECK", app.staticTexts.allElementsBoundByIndex.map(\.label))
+            print("CHECK", app.staticTexts.allElementsBoundByIndex.suffix(4).map { $0.label.prefix(60) })
         }
         shot("2-truoc")
         XCTAssertTrue(app.staticTexts["group1"].exists)
@@ -29,16 +36,20 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(delete.waitForExistence(timeout: 10))
         let count = delete.label
         delete.tap()
-        app.sheets.buttons[count].firstMatch.tap()
+        let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'delete'", count)).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10), app.debugDescription)
+        sleep(1)
+        shot("4-appHoi")
+        confirm.tap()
         // Hộp hỏi của chính iOS; chưa đồng ý ở đây thì không ảnh nào bị xoá.
-        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let yes = system.alerts.buttons.element(boundBy: 1)
-        XCTAssertTrue(yes.waitForExistence(timeout: 20), system.debugDescription)
-        shot("4-iosHoi")
+        let yes = system.buttons["Delete"].firstMatch
+        let asked = yes.waitForExistence(timeout: 20)
+        shot("5-iosHoi")
+        XCTAssertTrue(asked, system.debugDescription)
         yes.tap()
         let done = app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Đã xoá gần đây'")).firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 30), app.debugDescription)
-        shot("5-xong")
+        shot("6-xong")
         app.alerts.buttons.firstMatch.tap()
 
         // Mở lại: kết quả đã lưu, quét nhanh, không còn nhóm bản sao vừa xoá.
