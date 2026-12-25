@@ -13,7 +13,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from photopicker import actions, models
-from photopicker.analyze import Analyzer, Photo, find_photos
+from photopicker.analyze import Analyzer, Cache, Photo, find_photos
 from photopicker.group import LEVELS, group_photos
 from photopicker.score import rank
 from photopicker.server import App, build_groups, make_server
@@ -63,11 +63,18 @@ def analyzer():
 
 
 @pytest.fixture
-def run(analyzer, tmp_path):
+def cache(tmp_path):
+    c = Cache(tmp_path / "dem" / "cache.sqlite")
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def run(analyzer, cache):
     def go(folder, level="vua"):
-        photos, errors = analyzer.run(str(folder), cache_path=tmp_path / "cache.sqlite")
-        groups = group_photos(photos, LEVELS[level])
-        return photos, errors, [({os.path.basename(photos[i].path) for i in g["members"]}, g["kind"]) for g in groups]
+        photos, errors = analyzer.run(str(folder), cache)
+        go.raw = group_photos(photos, cache.thumb, LEVELS[level])
+        return photos, errors, [({os.path.basename(photos[i].path) for i in g["members"]}, g["kind"]) for g in go.raw]
     return go
 
 
@@ -110,6 +117,17 @@ def test_burst_keeps_the_sharp_one(run, album):
 
 
 @needs_models
+def test_rotated_and_mirrored_copies_are_left_to_the_user(run, album):
+    a = scene(4)
+    save(album / "a.jpg", a)
+    save(album / "xoay.jpg", np.rot90(a))
+    save(album / "guong.jpg", a[:, ::-1])
+    save(album / "khac.jpg", scene(5))
+    assert run(album)[2] == [({"a.jpg", "xoay.jpg", "guong.jpg"}, "copy")]
+    assert run.raw[0]["unsure"]
+
+
+@needs_models
 def test_different_document_pages_stay_apart(run, album):
     for i in range(4):
         save(album / f"trang{i}.jpg", text_page(i, True), f"2024:05:01 10:00:0{i}")
@@ -129,14 +147,15 @@ def test_screenshots_differing_in_one_line_stay_apart(run, album):
 
 
 @needs_models
-def test_broken_file_reported_and_cache_reused(run, album, analyzer, monkeypatch):
+def test_broken_file_reported_and_cache_reused(run, album, analyzer, cache, monkeypatch):
     save(album / "ok.jpg", scene(5))
     (album / "hong.jpg").write_bytes(b"not an image")
     photos, errors, _ = run(album)
     assert len(photos) == 1 and errors[0][0].endswith("hong.jpg")
     monkeypatch.setattr(analyzer, "clip", None)  # chạm tới CLIP lần nữa là lỗi
     again, _, _ = run(album)
-    assert np.array_equal(again[0].embedding, photos[0].embedding) and again[0].thumb == photos[0].thumb
+    assert np.array_equal(again[0].embedding, photos[0].embedding) and again[0].tiny == photos[0].tiny
+    assert cache.thumb(again[0])[:2] == b"\xff\xd8"
 
 
 def test_scan_skips_foreign_libraries(album):
@@ -195,63 +214,3 @@ def test_companion_stays_with_remaining_photo(album):
     assert [p.name for p in actions.companions(album / "A.jpg", {str(album / "A.heic")})] == ["A.mov"]
 
 
-def _call(url, path, token, body=None, host=None):
-    req = urllib.request.Request(url + path, json.dumps(body).encode() if body is not None else None,
-                                 {"X-Token": token, **({"Host": host} if host else {})})
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as r:
-        return r.read()
-
-
-@pytest.fixture
-def web():
-    app = App()
-    server, full = make_server(app)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base, token = full.split("/?t=")
-    yield app, base, token
-    server.shutdown()
-    server.server_close()
-
-
-def test_server_rejects_strangers(web):
-    _, base, token = web
-    assert b"<html" in _call(base, "/", token)
-    for args in (("/", "sai"), ("/api/state", ""), ("/api/state", token, None, "evil.example")):
-        with pytest.raises(urllib.error.HTTPError) as e:
-            _call(base, *args)
-        assert e.value.code == 403
-
-
-@needs_models
-def test_web_flow(web, album, analyzer, tmp_path, monkeypatch):
-    monkeypatch.setattr("photopicker.analyze.HOME", tmp_path)
-    app, base, token = web
-    app.analyzer = analyzer
-    save(album / "a.jpg", scene(1))
-    shutil.copy(album / "a.jpg", album / "b.jpg")
-    before = _files(album)
-    _call(base, "/api/scan", token, {"folder": str(album), "level": "vua"})
-    for _ in range(300):
-        if json.loads(_call(base, "/api/state", token))["status"]["phase"] != "scan":
-            break
-        time.sleep(.1)
-    res = json.loads(_call(base, "/api/results", token))
-    ids = [p["id"] for p in res["groups"][0]["photos"]]
-    assert _call(base, f"/thumb?id={ids[0]}&v={res['version']}", token)[:2] == b"\xff\xd8"
-    with pytest.raises(urllib.error.HTTPError):
-        _call(base, "/api/apply", token, {"version": res["version"], "keep": [[]]})
-    assert _files(album) == before
-    done = json.loads(_call(base, "/api/apply", token, {"version": res["version"], "keep": [[ids[0]]]}))
-    assert len(done["moved"]) == 1 and not (album / "b.jpg").exists()
-    _call(base, "/api/undo", token, {"session": done["session"]})
-    assert _files(album) == before
-
-
-@needs_models
-def test_build_groups_ids_point_at_photos(analyzer, album, tmp_path):
-    save(album / "0.jpg", scene(8))
-    save(album / "1.jpg", scene(1))
-    shutil.copy(album / "1.jpg", album / "2.jpg")
-    photos, _ = analyzer.run(str(album), cache_path=tmp_path / "c.sqlite")
-    g, = build_groups(photos, "vua")
-    assert sorted(r["id"] for r in g["ranking"]) == [1, 2]

@@ -1,0 +1,40 @@
+# Bảo mật và riêng tư
+
+Không phần mềm nào chắc chắn 100% không thể bị tấn công. Trang này ghi rõ app chống những gì, bằng cách nào, và những gì nằm ngoài khả năng của app.
+
+## Dữ liệu nào đi đâu
+
+| | Máy tính |
+|---|---|
+| Ảnh | Không rời máy |
+| Mạng | Chỉ tải model AI ở lần đầu |
+| Tài khoản, quảng cáo, thống kê | Không có |
+| Lưu trên máy | `~/.photopicker`: điểm số và ảnh thu nhỏ, chỉ tài khoản của bạn đọc được |
+
+**Khuôn mặt (mặc định tắt):** khi bạn bật nhận diện người, app lưu đặc điểm khuôn mặt, ảnh nhỏ của từng khuôn mặt và tên bạn đặt trong
+`~/.photopicker/people.sqlite`. Chỉ tài khoản của bạn đọc được file này, nhưng file không được mã hoá riêng, nên hãy bật mã hoá ổ đĩa
+(BitLocker, FileVault) nếu máy có thể bị mất. Dữ liệu không nằm trong file "Xuất số liệu" và bị xoá khi bạn tắt tính năng. Xoá ảnh gốc
+không tự xoá dữ liệu khuôn mặt của ảnh đó. Hãy hỏi ý kiến người khác trước khi nhận diện họ.
+
+## Chống những gì
+
+| Nguy cơ | Cách chống |
+|---|---|
+| Thư viện hoặc lỗi trong app gửi dữ liệu ra ngoài | Khoá mạng trong `netguard.py`, chỉ mở lúc tải model. Trên Linux, test dùng `strace` soi cả thư viện C++ trong một lần quét thật |
+| Trang web lạ gọi vào app qua trình duyệt (CSRF, DNS rebinding) | Chỉ nghe trên `127.0.0.1`, kiểm tra Host, Origin, Sec-Fetch-Site, bắt buộc mã phiên |
+| Lộ mã truy cập qua lịch sử duyệt web | Mã mở app dùng được một lần và bị xoá khỏi thanh địa chỉ |
+| Tên file chứa mã HTML hoặc mã điều khiển | Giao diện không ghép HTML, có CSP; dòng lệnh lọc ký tự điều khiển |
+| Model bị tráo khi tải | HTTPS và mã SHA-256 ghi sẵn, kiểm tra lại mỗi lần mở app |
+| Thư viện bị cài mã độc | Khoá phiên bản và mã băm trong `requirements.lock`; CI dò lỗ hổng đã công bố |
+| File ảnh độc | Chỉ mở các định dạng cần thiết, giới hạn dung lượng và số điểm ảnh |
+| Sổ hoàn tác bị sửa để ghi đè file khác | Từ chối đường dẫn ra ngoài thư mục ảnh và lối tắt |
+
+## Ngoài khả năng của app
+
+- Máy đã nhiễm mã độc, hoặc người khác dùng chung tài khoản máy tính của bạn.
+- Lỗ hổng chưa ai biết trong Python, thư viện đọc ảnh hay trình duyệt. Hãy cập nhật thường xuyên.
+- Khoá mạng chỉ chặn phần viết bằng Python; phần C++ được kiểm tra bằng test trên Linux chứ không bị chặn khi chạy.
+
+`CVE-2026-137940` của Pillow được bỏ qua khi dò vì chỉ nằm trong `ImageMath`, app không dùng (có test canh).
+
+Thấy lỗi bảo mật? Hãy báo riêng ở mục **Security → Report a vulnerability** của repo, đừng mở issue công khai.

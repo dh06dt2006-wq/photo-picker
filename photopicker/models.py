@@ -1,7 +1,10 @@
 """Các model AI chạy tại máy. Mạng chỉ được dùng một lần, trong ensure_models()."""
 import hashlib
+import http.client
 import os
 import threading
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -9,10 +12,22 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .netguard import allow_download
+
 cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # bỏ các cảnh báo vô hại
 
 HOME = Path(os.environ.get("PHOTOPICKER_HOME", Path.home() / ".photopicker"))
 MODEL_DIR = HOME / "models"
+MAX_MODEL_BYTES = 600_000_000
+
+
+def private_dir(path):
+    """Thư mục chỉ chủ máy đọc được, vì trong đó có ảnh thu nhỏ."""
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        path.chmod(0o700)
+    except OSError:
+        pass
 
 # tên file: (địa chỉ, sha256, cỡ MB)
 MODELS = {
@@ -38,27 +53,81 @@ def _sha256(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
+# Chỉ tải khi người dùng bật nhận diện người.
+PEOPLE_MODELS = {
+    "sface.onnx": (
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+        "face_recognition_sface/face_recognition_sface_2021dec.onnx",
+        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79", 39),
+}
 
-def ensure_models(progress=lambda text: None):
-    """Tải các model còn thiếu và kiểm tra mã băm trước khi dùng."""
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    for name, (url, digest, mb) in MODELS.items():
-        dest = MODEL_DIR / name
+
+def onnx_bytes(name):
+    """OpenCV trên Windows không mở được đường dẫn có dấu, nên đọc model bằng Python."""
+    return np.fromfile(MODEL_DIR / name, np.uint8)
+
+
+def face_detector():
+    return cv2.FaceDetectorYN.create("onnx", onnx_bytes("yunet.onnx"), np.empty(0, np.uint8), (320, 320), 0.75, 0.3, 500)
+
+
+class Cancelled(Exception):
+    """Người dùng bấm Dừng."""
+
+
+def _download(url, part, progress):
+    """Tải tiếp từ chỗ dở nếu lần trước bị đứt."""
+    have = part.stat().st_size if part.exists() else 0
+    request = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+    try:
+        response = urllib.request.urlopen(request, timeout=30)  # nosec B310: địa chỉ cố định trong MODELS
+    except urllib.error.HTTPError as e:
+        if e.code == 416:  # phần dở không khớp với file trên máy chủ
+            part.unlink()
+        raise
+    with response:
+        if not response.url.startswith("https://"):
+            raise RuntimeError("Máy chủ model chuyển sang kết nối không mã hoá, đã dừng tải.")
+        resumed = response.status == 206
+        expected = int(response.headers.get("Content-Length") or 0) + (have if resumed else 0)
+        done = have if resumed else 0
+        with open(part, "ab" if resumed else "wb") as out:
+            while chunk := response.read1(1 << 18):
+                done += len(chunk)
+                if done > MAX_MODEL_BYTES:
+                    raise RuntimeError("File model lớn bất thường, đã dừng tải.")
+                out.write(chunk)
+                progress(done)
+    if done < expected:
+        raise OSError("mất kết nối giữa chừng")
+
+
+def ensure_models(progress=lambda text: None, retry_wait=2, models=None):
+    """Tải các model còn thiếu. File nào không đúng mã băm thì không bao giờ được dùng."""
+    private_dir(HOME)
+    MODEL_DIR.mkdir(exist_ok=True)
+    for name, (url, digest, mb) in (MODELS if models is None else models).items():
+        dest, part = MODEL_DIR / name, MODEL_DIR / f"{name}.part"
         if dest.exists():
-            continue
-        tmp = dest.with_name(f"{name}.{os.getpid()}.part")
-        try:
-            with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as out:
-                done = 0
-                while chunk := r.read(1 << 20):
-                    out.write(chunk)
-                    done += len(chunk)
-                    progress(f"Đang tải model {name}: {done / 1e6:.0f}/{mb} MB")
-            if _sha256(tmp) != digest:
-                raise RuntimeError(f"Model {name} tải về không đúng mã kiểm tra, hãy thử lại.")
-            os.replace(tmp, dest)
-        finally:
-            tmp.unlink(missing_ok=True)
+            if _sha256(dest) == digest:
+                continue
+            dest.unlink()  # hỏng hoặc bị thay
+        for attempt in range(4):
+            try:
+                with allow_download():
+                    _download(url, part, lambda done: progress(f"Đang tải model {name}: {done / 1e6:.0f}/{mb} MB"))
+                if _sha256(part) == digest:
+                    os.replace(part, dest)
+                    break
+                part.unlink()
+                error = "file tải về không đúng mã kiểm tra"
+            except (OSError, http.client.HTTPException) as e:  # gồm cả URLError và đứt mạng
+                error = str(e) or type(e).__name__
+            progress(f"Tải model bị gián đoạn, đang thử lại ({attempt + 1})…")
+            time.sleep(retry_wait * (attempt + 1))
+        else:
+            raise RuntimeError(f"Không tải được model {name} ({error}). Phần đã tải được giữ lại, quét lại để tải tiếp. "
+                               f"Hoặc tự tải {url} rồi đặt vào {dest}")
 
 
 class Clip:
@@ -68,6 +137,7 @@ class Clip:
 
     def __init__(self):
         import onnxruntime as ort
+        ort.disable_telemetry_events()  # bản Windows có sẵn phần gửi thống kê cho Microsoft
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
         self.session = ort.InferenceSession(
@@ -102,12 +172,26 @@ _SUBSET = np.array([
 _BLINK, _SMILE = [9, 10], [44, 45]
 
 
+def _eyes_hidden(crop, points):
+    """Kính râm hoặc bóng đổ: vùng mắt tối hơn má quá nhiều thì không đoán mắt mở hay nhắm."""
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+
+    def median(centers, r):
+        values = [gray[max(0, y - r):y + r, max(0, x - r):x + r].ravel() for x, y in centers]
+        values = np.concatenate(values)
+        return float(np.median(values)) if values.size else 0.0
+
+    eyes = [points[i, :2].mean(0).astype(int) for i in ([33, 133, 159, 145], [263, 362, 386, 374])]
+    cheeks = [points[i, :2].astype(int) for i in (50, 280, 117, 346)]
+    return median(eyes, 9) < 0.33 * median(cheeks, 6)
+
+
 class Faces:
     """Tìm khuôn mặt (YuNet), rồi đo mức nhắm mắt và nụ cười (FaceMesh + blendshapes)."""
 
     def __init__(self):
         self.lock = threading.Lock()  # các bộ chạy model này không an toàn khi gọi song song
-        self.detector = cv2.FaceDetectorYN.create(str(MODEL_DIR / "yunet.onnx"), "", (320, 320), 0.75, 0.3, 500)
+        self.detector = face_detector()
         self.mesh = self.shapes = None
         try:
             from ai_edge_litert.interpreter import Interpreter
@@ -147,15 +231,20 @@ class Faces:
         if presence < 0.5:
             return None, None
         shapes = self._run(self.shapes, points[_SUBSET, :2][None])[0].ravel()
-        return float(shapes[_BLINK].mean()), float(shapes[_SMILE].mean())
+        blink = None if _eyes_hidden(crop, points) else float(shapes[_BLINK].mean())
+        return blink, float(shapes[_SMILE].mean())
 
     def __call__(self, rgb):
         h, w = rgb.shape[:2]
         with self.lock:
-            self.detector.setInputSize((w, h))
-            found = self.detector.detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))[1]
+            # Tìm mặt ở 1024 điểm ảnh nhanh hơn 2,4 lần so với 1600 mà không sót mặt đáng kể.
+            s = min(1.0, 1024 / max(h, w))
+            small = cv2.resize(rgb, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else rgb
+            self.detector.setInputSize(small.shape[1::-1])
+            found = self.detector.detect(cv2.cvtColor(small, cv2.COLOR_RGB2BGR))[1]
             if found is None:
                 return []
+            found[:, :14] /= s
             found = sorted(found, key=lambda f: -f[2] * f[3])
             # Chỉ giữ các mặt chính, bỏ người đi ngang qua ở xa.
             main = [f for f in found if f[2] * f[3] >= 0.25 * found[0][2] * found[0][3]][:12]
