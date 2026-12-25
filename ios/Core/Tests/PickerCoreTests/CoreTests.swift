@@ -22,11 +22,23 @@ func scene(_ seed: UInt64, _ w: Int = 512, _ h: Int = 384) -> GrayImage {
     return GrayImage(width: w, height: h, pixels: p)!
 }
 
+/// Làm mờ thật: mỗi điểm là trung bình của ô 7×7 quanh nó.
 func blurred(_ g: GrayImage) -> GrayImage {
-    let s = g.resized(g.width / 6, g.height / 6)
-    return GrayImage(width: g.width, height: g.height, pixels: (0..<g.width * g.height).map {
-        s.pixels[min(s.height - 1, $0 / g.width / 6) * s.width + min(s.width - 1, $0 % g.width / 6)]
-    })!
+    let r = 3
+    var out = [UInt8](repeating: 0, count: g.width * g.height)
+    for y in 0..<g.height {
+        for x in 0..<g.width {
+            var sum = 0, n = 0
+            for yy in max(0, y - r)...min(g.height - 1, y + r) {
+                for xx in max(0, x - r)...min(g.width - 1, x + r) {
+                    sum += Int(g.pixels[yy * g.width + xx])
+                    n += 1
+                }
+            }
+            out[y * g.width + x] = UInt8(sum / n)
+        }
+    }
+    return GrayImage(width: g.width, height: g.height, pixels: out)!
 }
 
 func vector(_ values: [Float]) -> Data { values.withUnsafeBytes { Data($0) } }
@@ -59,7 +71,7 @@ final class ImageTests: XCTestCase {
 
     func testHashSurvivesResizeAndTellsScenesApart() {
         let a = scene(1)
-        XCTAssertLessThanOrEqual((a.perceptualHash ^ a.resized(200, 150).perceptualHash).nonzeroBitCount, 4)
+        XCTAssertLessThanOrEqual((a.perceptualHash ^ a.resized(200, 150).perceptualHash).nonzeroBitCount, Grouping.hashBits)
         XCTAssertGreaterThan((a.perceptualHash ^ scene(2).perceptualHash).nonzeroBitCount, 12)
     }
 
