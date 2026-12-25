@@ -215,30 +215,43 @@ final class Scanner: ObservableObject {
         let crowd = crowd
         // Bước đo ảnh đã biết ảnh nào không có mặt người, khỏi xem lại.
         let todo = photos.filter { !$0.info.faces.isEmpty && !crowd.isKnown($0.id, modified: $0.modified, wantsFull: allowCloud) }
+        var misread = 0
         for start in stride(from: 0, to: todo.count, by: 8) {
             try Task.checkCancellation()
             try await cool()
             let batch = Array(todo[start..<min(start + 8, todo.count)])
-            await withTaskGroup(of: Void.self) { group in
+            misread += await withTaskGroup(of: Int.self) { group in
                 for part in [batch.prefix(batch.count / 2), batch.suffix(batch.count - batch.count / 2)] {
                     group.addTask(priority: .userInitiated) {
                         let assets = Library.fetch(part.map(\.id))
+                        var wrong = 0
                         for p in part {
-                            if Task.isCancelled { return }
+                            if Task.isCancelled { return wrong }
                             guard let asset = assets[p.id],
                                   let (image, reduced) = await Library.image(asset, side: FaceReader.imageSide, allowCloud: allowCloud)
                             else { continue }
                             autoreleasepool {
-                                guard let cg = image.upright, let faces = try? reader.read(cg) else { return }
-                                try? crowd.put(p.id, modified: p.modified, reduced: reduced, faces: faces)
+                                guard let cg = image.upright else { return }
+                                do {
+                                    let faces = try reader.read(cg)
+                                    try? crowd.put(p.id, modified: p.modified, reduced: reduced, faces: faces)
+                                } catch { wrong += 1 }
                             }
                         }
+                        return wrong
                     }
                 }
+                return await group.reduce(0, +)
             }
             let done = start + batch.count
             fraction = 0.6 + 0.3 * Double(done) / Double(todo.count)
             status = "Đang nhận diện khuôn mặt \(done)/\(todo.count)"
+        }
+        // Phần lớn ảnh đọc ra vô lý thì đừng gom từ phần còn lại.
+        if misread * 2 > todo.count {
+            peopleBroken = true
+            people = PeopleStore.People()
+            return
         }
         status = "Đang gom từng người…"
         let ids = scannedIDs

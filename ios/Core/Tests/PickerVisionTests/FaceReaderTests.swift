@@ -5,6 +5,15 @@ import XCTest
 
 /// Chạy model thật đi kèm app. Ảnh có ghi nhãn "cùng người / khác người" do CI tải về, không nằm trong repo.
 final class FaceReaderTests: XCTestCase {
+    func testRejectsNonsenseLandmarks() {
+        let box = CGRect(x: 100, y: 100, width: 200, height: 200)
+        let good = [CGPoint(x: 160, y: 230), CGPoint(x: 240, y: 230), CGPoint(x: 200, y: 180), CGPoint(x: 170, y: 90), CGPoint(x: 230, y: 150)]
+        XCTAssertTrue(FaceReader.isPlausible(good, in: box))
+        for bad in [CGPoint(x: 1e27, y: 0), CGPoint(x: CGFloat.nan, y: 150), CGPoint(x: 200, y: -CGFloat.infinity), CGPoint(x: 600, y: 200)] {
+            XCTAssertFalse(FaceReader.isPlausible(good.dropLast() + [bad], in: box))
+        }
+    }
+
     static let reader = Result {
         try FaceReader(model: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../App/SFace.mlpackage").standardizedFileURL)

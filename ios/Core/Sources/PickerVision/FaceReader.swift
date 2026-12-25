@@ -51,6 +51,7 @@ public final class FaceReader: @unchecked Sendable {
         return length.isFinite && length > 1e-6 ? v.map { $0 / length } : nil
     }
 
+    /// Báo lỗi `wrongAnswer` nếu iOS trả vị trí mắt, mũi vô lý; khi đó đừng lưu kết quả của ảnh này.
     public func read(_ image: CGImage) throws -> [FaceRecord] {
         let size = CGSize(width: image.width, height: image.height)
         let landmarks = VNDetectFaceLandmarksRequest(), quality = VNDetectFaceCaptureQualityRequest()
@@ -60,8 +61,19 @@ public final class FaceReader: @unchecked Sendable {
         for found in landmarks.results ?? [] {
             let box = found.boundingBox
             let side = Double(min(box.width * size.width, box.height * size.height))
-            guard side >= Self.minFace, let marks = found.landmarks, let points = Self.fivePoints(marks, size),
-                  let pixels = Self.aligned(image, points), let v = try vector(pixels) else { continue }
+            guard side >= Self.minFace, let marks = found.landmarks, var points = Self.fivePoints(marks, size) else { continue }
+            let area = CGRect(x: box.minX * size.width, y: box.minY * size.height, width: box.width * size.width, height: box.height * size.height)
+            if !Self.isPlausible(points, in: area) {
+                #if targetEnvironment(simulator)
+                // Vision của máy ảo trả toạ độ rác: đặt mắt, mũi, miệng ở chỗ thường gặp để thử được giao diện.
+                points = [(0.3, 0.68), (0.7, 0.68), (0.5, 0.45), (0.35, 0.25), (0.65, 0.25)].map { (u: CGFloat, v: CGFloat) in
+                    CGPoint(x: area.minX + u * area.width, y: area.minY + v * area.height)
+                }
+                #else
+                throw Failure.wrongAnswer
+                #endif
+            }
+            guard let pixels = Self.aligned(image, points), let v = try vector(pixels) else { continue }
             let face = Measurer.face(found, quality.results ?? [], size: size)
             // Mặt nhìn thẳng thì mũi cách đều hai mắt.
             let a = hypot(points[2].x - points[0].x, points[2].y - points[0].y)
@@ -70,13 +82,6 @@ public final class FaceReader: @unchecked Sendable {
             let trust = Double(found.confidence)
             let good: Bool = side >= 56 && frontal >= 0.5 && sharp >= 40 && trust >= 0.5
             let bySize: Double = min(1, side / 160), bySharp: Double = min(1, sharp / 300)
-            #if DEBUG
-            let spots = points.map { (p: CGPoint) -> String in
-                let u: Double = (p.x / size.width - box.minX) / box.width, v: Double = (p.y / size.height - box.minY) / box.height
-                return String(format: "%.2f,%.2f", u, v)
-            }.joined(separator: " ")
-            NSLog("LOCANH mặt %@", String(format: "cạnh %.0f thẳng %.2f nét %.0f tin %.2f điểm ", side, frontal, sharp, trust) + spots)
-            #endif
             out.append(FaceRecord(
                 x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height,
                 good: good, quality: trust * frontal * bySize * bySharp,
@@ -98,6 +103,12 @@ public final class FaceReader: @unchecked Sendable {
         let nose = points(marks.noseCrest)
         guard !left.isEmpty, !right.isEmpty, lips.count > 2, !nose.isEmpty else { return nil }
         return arrange(center(left), center(right), nose: nose, lips: lips)
+    }
+
+    /// Mắt, mũi, miệng phải nằm trong hoặc sát khung mặt.
+    static func isPlausible(_ points: [CGPoint], in box: CGRect) -> Bool {
+        let wide = box.insetBy(dx: -box.width / 2, dy: -box.height / 2)
+        return points.allSatisfy { $0.x.isFinite && $0.y.isFinite && wide.contains($0) }
     }
 
     static func arrange(_ first: CGPoint, _ second: CGPoint, nose: [CGPoint], lips: [CGPoint]) -> [CGPoint]? {
