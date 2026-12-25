@@ -4,6 +4,12 @@ public struct Ranked: Equatable, Sendable {
     public var index: Int
     public var score: Int
     public var reasons: [String]
+
+    public init(index: Int, score: Int, reasons: [String]) {
+        self.index = index
+        self.score = score
+        self.reasons = reasons
+    }
 }
 
 public enum Scoring {

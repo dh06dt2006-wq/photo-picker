@@ -19,6 +19,12 @@ public struct PhotoGroup: Identifiable, Equatable, Sendable {
     /// Lý do app không dám tự chọn; khi có thì mặc định giữ cả nhóm.
     public var doubt: String?
     public var id: Int { members[0] }
+
+    public init(members: [Int], isCopy: Bool, doubt: String?) {
+        self.members = members
+        self.isCopy = isCopy
+        self.doubt = doubt
+    }
 }
 
 public struct Stopped: Error {
