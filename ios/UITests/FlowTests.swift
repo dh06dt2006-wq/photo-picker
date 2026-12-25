@@ -23,9 +23,9 @@ final class FlowTests: XCTestCase {
         }
         shot("2-truoc")
         XCTAssertTrue(app.staticTexts["group1"].exists)
-        // CI nạp đúng hai bản sao (home, fruits) và một cặp gần giống (aloe). Nhiều hơn là đang xoá nhầm.
+        // CI nạp đúng hai bản sao (home, fruits) và hai cặp gần giống (aloe, lena). Nhiều hơn là đang xoá nhầm.
         let offer = app.buttons["delete"].label
-        XCTAssertTrue(["Xoá 2 ảnh", "Xoá 3 ảnh"].contains(offer), offer)
+        XCTAssertTrue(["Xoá 2 ảnh", "Xoá 3 ảnh", "Xoá 4 ảnh"].contains(offer), offer)
         sleep(3)
         shot("2-ketqua")
 
@@ -63,6 +63,49 @@ final class FlowTests: XCTestCase {
         app.buttons["scan"].tap()
         XCTAssertTrue(app.buttons["Quét lại"].waitForExistence(timeout: 60))
         XCTAssertFalse(app.buttons["delete"].exists)
+    }
+
+    /// Chạy sau bài trên (theo thứ tự tên), khi đã có quyền xem ảnh.
+    func testTurnOnPeopleNameAndErase() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        app.tabBars.buttons["Mọi người"].tap()
+        XCTAssertTrue(app.buttons["peopleOn"].waitForExistence(timeout: 20))
+        shot("p1-gioithieu")
+        app.buttons["peopleOn"].tap()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"]
+        if allow.waitForExistence(timeout: 5) { allow.tap() }
+
+        let person = app.buttons.matching(identifier: "person").firstMatch
+        for _ in 0..<14 where !person.waitForExistence(timeout: 30) {
+            print("CHECK", app.staticTexts.allElementsBoundByIndex.suffix(4).map { $0.label.prefix(90) })
+        }
+        sleep(3)
+        shot("p2-moinguoi")
+        XCTAssertTrue(person.exists)
+        person.tap()
+        let name = app.textFields["name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap()
+        name.typeText("Lan")
+        sleep(1)
+        shot("p3-motnguoi")
+        app.buttons["saveName"].tap()
+        let named = app.buttons.matching(NSPredicate(format: "identifier == 'person' AND label BEGINSWITH 'Lan'")).firstMatch
+        XCTAssertTrue(named.waitForExistence(timeout: 10), app.debugDescription)
+        shot("p4-dadat")
+
+        // Mở lại app: tên vẫn còn.
+        app.terminate()
+        app.launch()
+        app.tabBars.buttons["Mọi người"].tap()
+        app.buttons["Quét ảnh"].firstMatch.tap()
+        XCTAssertTrue(named.waitForExistence(timeout: 200), app.debugDescription)
+
+        app.buttons["peopleOff"].tap()
+        app.buttons["Tắt và xoá dữ liệu khuôn mặt"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["peopleOn"].waitForExistence(timeout: 10))
     }
 
     private func shot(_ name: String) {

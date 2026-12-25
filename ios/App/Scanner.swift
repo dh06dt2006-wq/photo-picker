@@ -26,6 +26,16 @@ final class Scanner: ObservableObject {
     @Published private(set) var isSlowDelete = false
     @Published var message: String?
 
+    // Nhận diện người, mặc định tắt
+    @Published private(set) var peopleOn: Bool
+    @Published private(set) var people: PeopleStore.People?
+    /// Model cho đáp án sai trên máy này nên không được dùng.
+    @Published private(set) var peopleBroken = false
+    /// Chỉ xem (và chỉ xoá trong) các nhóm có người này.
+    @Published var filter: Int?
+    private let crowd: PeopleStore
+    private var scannedIDs: Set<String> = []
+
     private var task: Task<Void, Never>?
     private var deletion = 0
     private let store: Store?
@@ -33,6 +43,9 @@ final class Scanner: ObservableObject {
     init() {
         let folder = URL.applicationSupportDirectory.appendingPathComponent("KetQua", isDirectory: true)
         store = try? Store(folder: folder, version: Measurer.version)
+        crowd = PeopleStore(folder: URL.applicationSupportDirectory.appendingPathComponent("Nguoi", isDirectory: true),
+                            version: FaceReader.version)
+        peopleOn = crowd.isEnabled
     }
 
     // MARK: Quét
@@ -43,6 +56,8 @@ final class Scanner: ObservableObject {
         status = "Đang mở thư viện ảnh…"
         fraction = 0
         results = []
+        people = nil
+        filter = nil
         message = nil
         UIApplication.shared.isIdleTimerDisabled = true
         task = Task {
@@ -54,6 +69,7 @@ final class Scanner: ObservableObject {
                 message = "Đã dừng. Phần đã phân tích được lưu lại, bấm Quét ảnh để làm tiếp."
             }
             try? store?.flush()
+            try? crowd.flush()
             UIApplication.shared.isIdleTimerDisabled = false
         }
     }
@@ -63,6 +79,7 @@ final class Scanner: ObservableObject {
     private func run(album: String?, period: Period, level: Level, allowCloud: Bool) async throws {
         let assets = await Task.detached { Library.assets(album: album, period: period) }.value
         let store = store
+        let share = peopleOn ? 0.6 : 0.9
         let trusted = await Task.detached(priority: .userInitiated) { Measurer.isTrustworthy() }.value
         Self.debug("AI đáng tin: \(trusted)")
         copiesOnly = !trusted
@@ -86,16 +103,25 @@ final class Scanner: ObservableObject {
             }
             photos += done
             unreadable += batch.count - done.count
-            fraction = Double(start + batch.count) / Double(assets.count) * 0.9
+            fraction = Double(start + batch.count) / Double(assets.count) * share
             status = "Đang phân tích ảnh \(start + batch.count)/\(assets.count)"
         }
         scanned = photos.count
+        scannedIDs = Set(photos.map(\.id))
+        if peopleOn { try await findPeople(photos, allowCloud: allowCloud) }
         status = "Đang so sánh ảnh…"
         if album == nil, period == .all {
             let ids = Set(assets.map(\.localIdentifier))
-            try? await Task.detached { try store?.compact(keeping: ids) }.value
+            let crowd = crowd
+            // Khi chỉ được xem một phần thư viện thì ảnh "vắng mặt" chưa chắc đã bị xoá: giữ tên người.
+            let full = PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized
+            try? await Task.detached {
+                try store?.compact(keeping: ids)
+                if full, !ids.isEmpty { try crowd.compact(keeping: ids) }
+            }.value
         }
         let all = photos
+        let named = people.map(crowd.namedFaces) ?? [:]
         let work = Task.detached(priority: .userInitiated) { () throws -> [GroupResult] in
             let groups = try Grouping.groups(all, level: level) { _ in try Task.checkCancellation() }
             // Dung lượng file đọc khá chậm nên chỉ hỏi cho các ảnh nằm trong nhóm.
@@ -104,11 +130,18 @@ final class Scanner: ObservableObject {
             let assets = Library.fetch(members.map { all[$0].id })
             for i in members { if let a = assets[all[i].id] { sized[i].bytes = Library.bytes(a) } }
             return groups.map { g in
-                let ranking = Scoring.rank(g, in: sized)
+                let ranking = Scoring.rank(g, in: sized, named: named)
                 return GroupResult(group: g, photos: ranking.map { sized[$0.index] }, ranking: ranking)
             }
         }
         let found = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        suggest(for: found)
+        results = found
+        fraction = 1
+    }
+
+    /// Lựa chọn đã lưu, nếu chưa có thì theo đề xuất.
+    private func suggest(for found: [GroupResult]) {
         keep = [:]
         for r in found {
             // PhotoGroup trỏ theo số thứ tự cũ nên tính gợi ý trên danh sách đã xếp hạng.
@@ -118,8 +151,98 @@ final class Scanner: ObservableObject {
             let saved = store?.choice(r.id)?.intersection(ids) ?? []
             keep[r.id] = saved.isEmpty ? Plan.suggestedKeep(local, ranking: [first], in: r.photos) : saved
         }
-        results = found
-        fraction = 1
+    }
+
+    // MARK: Nhận diện người
+
+    func face(_ id: PeopleStore.FaceID) -> FaceRecord? { crowd.record(id) }
+
+    func enablePeople() {
+        do {
+            try crowd.enable()
+            peopleOn = true
+        } catch { message = "Chưa bật được: \(error.localizedDescription)" }
+    }
+
+    func disablePeople() {
+        guard phase != .scanning, phase != .deleting else { return }
+        do {
+            try crowd.erase()
+            peopleOn = false
+            people = nil
+            filter = nil
+            rerank()
+        } catch { message = "Chưa xoá được dữ liệu khuôn mặt: \(error.localizedDescription)" }
+    }
+
+    func rename(_ p: PeopleStore.Person, _ name: String) { change { try $0.rename(p, name) } }
+    func hide(_ p: PeopleStore.Person, _ hidden: Bool) { change { try $0.hide(p, hidden) } }
+    func merge(_ a: PeopleStore.Person, _ b: PeopleStore.Person) { change { try $0.merge(a, b) } }
+    func keepApart(_ a: PeopleStore.Person, _ b: PeopleStore.Person) { change { try $0.keepApart(a, b) } }
+    func remove(_ f: PeopleStore.FaceID, from p: PeopleStore.Person) { change { try $0.remove(f, from: p) } }
+
+    private func change(_ work: (PeopleStore) throws -> Void) {
+        guard phase != .scanning, phase != .deleting, !peopleBroken else { return }
+        do { try work(crowd) } catch { message = "Chưa lưu được: \(error.localizedDescription)" }
+        people = crowd.group(scannedIDs)
+        rerank()
+    }
+
+    /// Danh sách người đổi thì điểm ảnh trong nhóm cũng đổi.
+    private func rerank() {
+        let named = people.map(crowd.namedFaces) ?? [:]
+        if let filter, people?.named.contains(where: { $0.person == filter }) != true { self.filter = nil }
+        results = results.map { r in
+            let local = PhotoGroup(members: Array(r.photos.indices), isCopy: r.group.isCopy, doubt: r.group.doubt)
+            let ranking = Scoring.rank(local, in: r.photos, named: named)
+            return GroupResult(group: r.group, photos: ranking.map { r.photos[$0.index] }, ranking: ranking)
+        }
+        suggest(for: results)
+    }
+
+    private func findPeople(_ photos: [Photo], allowCloud: Bool) async throws {
+        status = "Đang mở model nhận diện…"
+        let reader = await Task.detached(priority: .userInitiated) { () -> FaceReader? in
+            guard let url = Bundle.main.url(forResource: "SFace", withExtension: "mlmodelc") else { return nil }
+            return try? FaceReader(model: url)
+        }.value
+        Self.debug("model khuôn mặt chạy đúng: \(reader != nil)")
+        peopleBroken = reader == nil
+        guard let reader else {
+            people = PeopleStore.People()
+            return
+        }
+        let crowd = crowd
+        // Bước đo ảnh đã biết ảnh nào không có mặt người, khỏi xem lại.
+        let todo = photos.filter { !$0.info.faces.isEmpty && !crowd.isKnown($0.id, modified: $0.modified, wantsFull: allowCloud) }
+        for start in stride(from: 0, to: todo.count, by: 8) {
+            try Task.checkCancellation()
+            try await cool()
+            let batch = Array(todo[start..<min(start + 8, todo.count)])
+            await withTaskGroup(of: Void.self) { group in
+                for part in [batch.prefix(batch.count / 2), batch.suffix(batch.count - batch.count / 2)] {
+                    group.addTask(priority: .userInitiated) {
+                        let assets = Library.fetch(part.map(\.id))
+                        for p in part {
+                            if Task.isCancelled { return }
+                            guard let asset = assets[p.id],
+                                  let (image, reduced) = await Library.image(asset, side: FaceReader.imageSide, allowCloud: allowCloud)
+                            else { continue }
+                            autoreleasepool {
+                                guard let cg = image.upright, let faces = try? reader.read(cg) else { return }
+                                try? crowd.put(p.id, modified: p.modified, reduced: reduced, faces: faces)
+                            }
+                        }
+                    }
+                }
+            }
+            let done = start + batch.count
+            fraction = 0.6 + 0.3 * Double(done) / Double(todo.count)
+            status = "Đang nhận diện khuôn mặt \(done)/\(todo.count)"
+        }
+        status = "Đang gom từng người…"
+        let ids = scannedIDs
+        people = await Task.detached(priority: .userInitiated) { crowd.group(ids) }.value
     }
 
     /// Máy nóng thì chậm lại, rất nóng thì nghỉ.
@@ -189,7 +312,14 @@ final class Scanner: ObservableObject {
         try? store?.setChoice(r.id, keep: ids)
     }
 
-    var rejected: [Photo] { results.flatMap { r in r.photos.filter { !isKept($0, in: r) } } }
+    /// Các nhóm đang hiện theo bộ lọc người.
+    var visible: [GroupResult] {
+        guard let filter, let p = people?.named.first(where: { $0.person == filter }) else { return results }
+        let photos = Set(p.faces.map(\.photo))
+        return results.filter { $0.photos.contains { photos.contains($0.id) } }
+    }
+
+    var rejected: [Photo] { visible.flatMap { r in r.photos.filter { !isKept($0, in: r) } } }
 
     // MARK: Xoá
 
@@ -205,7 +335,7 @@ final class Scanner: ObservableObject {
             if phase == .deleting, turn == deletion { isSlowDelete = true }
         }
         Task {
-            let groups = results, keeps = groups.map { keep[$0.id] ?? [] }
+            let groups = visible, keeps = groups.map { keep[$0.id] ?? [] }
             let plan = await Task.detached { () -> Plan.Result in
                 let now = Library.fetch(groups.flatMap { $0.photos.map(\.id) })
                 return Plan.deletions(groups: groups.map(\.photos), keep: keeps, current: now.mapValues {
@@ -231,7 +361,10 @@ final class Scanner: ObservableObject {
 
     /// Hỏi lại thư viện xem ảnh nào thật sự còn, không đoán theo kết quả của lệnh xoá.
     private func finishDelete(_ note: String) {
-        let alive = Set(Library.fetch(results.flatMap { $0.photos.map(\.id) }).keys)
+        let asked = Set(results.flatMap { $0.photos.map(\.id) })
+        let alive = Set(Library.fetch(Array(asked)).keys)
+        scannedIDs.subtract(asked.subtracting(alive))
+        if people != nil, !peopleBroken { people = crowd.group(scannedIDs) }
         results = results.compactMap { r in
             if r.photos.allSatisfy({ alive.contains($0.id) }) { return r }
             let left = r.photos.map(\.id).filter(alive.contains)
@@ -246,6 +379,7 @@ final class Scanner: ObservableObject {
     func eraseData() {
         guard phase != .scanning, phase != .deleting else { return }
         try? store?.eraseAll()
+        disablePeople()
         results = []
         keep = [:]
         phase = .idle

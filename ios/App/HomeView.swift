@@ -21,6 +21,18 @@ struct HomeView: View {
     }
 
     var body: some View {
+        TabView {
+            duplicates.tabItem { Label("Ảnh trùng", systemImage: "square.on.square") }
+            PeopleView(scan: scan).tabItem { Label("Mọi người", systemImage: "person.2") }
+        }
+        .alert("Thông báo", isPresented: .init(get: { scanner.message != nil && viewing == nil },
+                                               set: { if !$0 { scanner.message = nil } })) {
+            Button("Đóng", role: .cancel) {}
+        } message: { Text(scanner.message ?? "") }
+        .onAppear(perform: refresh)
+    }
+
+    private var duplicates: some View {
         NavigationStack {
             Group {
                 switch scanner.phase {
@@ -37,14 +49,9 @@ struct HomeView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom) { if !scanner.rejected.isEmpty { bar } }
         }
-        .safeAreaInset(edge: .bottom) { if !scanner.rejected.isEmpty { bar } }
         .fullScreenCover(item: $viewing) { CompareView(result: $0.result, index: $0.index) }
-        .alert("Thông báo", isPresented: .init(get: { scanner.message != nil && viewing == nil },
-                                               set: { if !$0 { scanner.message = nil } })) {
-            Button("Đóng", role: .cancel) {}
-        } message: { Text(scanner.message ?? "") }
-        .onAppear(perform: refresh)
     }
 
     private func refresh() {
@@ -99,7 +106,7 @@ struct HomeView: View {
             }
             Section {
                 Button("Xoá dữ liệu phân tích", role: .destructive) { scanner.eraseData() }
-            } footer: { Text("Chỉ xoá kết quả app đã lưu, không xoá ảnh.") }
+            } footer: { Text("Xoá kết quả app đã lưu, gồm cả tên và dữ liệu khuôn mặt. Không xoá ảnh.") }
         }
     }
 
@@ -133,7 +140,15 @@ struct HomeView: View {
                     Text("Không đọc được \(scanner.unreadable) ảnh, có thể vì chúng chỉ nằm trên iCloud.")
                         .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
                 }
-                ForEach(Array(scanner.results.enumerated()), id: \.element.id) { n, r in section(n, r) }
+                if let named = scanner.people?.named, !named.isEmpty, !scanner.results.isEmpty {
+                    Picker("Chỉ xem nhóm có", selection: $scanner.filter) {
+                        Text("Mọi nhóm").tag(Int?.none)
+                        ForEach(named) { Text("Nhóm có \($0.name ?? "")").tag($0.person) }
+                    }
+                    .padding(.horizontal)
+                    if scanner.visible.isEmpty { Text("Không có nhóm ảnh trùng nào có người này.").padding(.horizontal) }
+                }
+                ForEach(Array(scanner.visible.enumerated()), id: \.element.id) { n, r in section(n, r) }
             }
             .padding(.vertical)
         }

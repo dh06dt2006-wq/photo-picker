@@ -1,7 +1,7 @@
 # Lọc ảnh trùng cho iPhone
 
 Quét thư viện Ảnh, gom ảnh trùng và gần giống, đề xuất ảnh nên giữ. Cần **iOS 17 trở lên** (iOS 18 có thêm điểm thẩm mỹ).
-App dùng AI có sẵn của iOS nên không phải tải model.
+App dùng AI có sẵn của iOS và một model nhận diện khuôn mặt nằm sẵn trong app, nên không phải tải gì thêm.
 
 ## Cài lên iPhone
 
@@ -20,8 +20,17 @@ Có máy Mac: `brew install xcodegen && cd ios && xcodegen generate`, mở `LocA
 - Ảnh yêu thích, đã chỉnh sửa, hay đã được bạn chọn trong loạt chụp liên tục luôn được đề xuất giữ.
 - Ngay trước khi xoá, app hỏi lại thư viện: ảnh đã đổi từ lúc quét thì để yên, ảnh định giữ không còn thì bỏ qua cả nhóm.
 - Xoá Live Photo thì mất cả phần video đi kèm.
-
 - Trước mỗi lần quét, app thử AI của máy bằng hai hình khác hẳn nhau. Nếu AI trả lời sai, app chỉ tìm bản sao thật và báo cho bạn.
+
+## Nhận diện từng người (tuỳ chọn)
+
+Mặc định tắt. Mở mục **Mọi người**, bấm **Bật và quét ảnh**. App gom ảnh theo từng người để bạn đặt tên, gộp, ẩn, gỡ khuôn mặt bị nhận nhầm,
+chỉ xem nhóm ảnh trùng có một người, và ưu tiên ảnh mà người đã đặt tên mở mắt, rõ mặt.
+
+- Đặc điểm khuôn mặt và tên chỉ nằm trên iPhone, được iOS mã hoá, không vào bản sao lưu. App không lưu thêm ảnh khuôn mặt nào.
+- Bấm **Tắt** là xoá sạch. Xoá ảnh khỏi thư viện thì dữ liệu khuôn mặt của ảnh đó cũng bị xoá ở lần quét toàn bộ tiếp theo.
+- Dữ liệu này không dùng chung với bản máy tính hay với mục Mọi người của app Ảnh.
+- Trẻ em, ảnh cách nhau nhiều năm và các cặp sinh đôi dễ bị nhầm hơn.
 
 ## Hạn chế
 
@@ -36,7 +45,8 @@ Có máy Mac: `brew install xcodegen && cd ios && xcodegen generate`, mở `LocA
 |---|---|
 | `Core/Sources/PickerCore` | Gom nhóm, chấm điểm, luật an toàn khi xoá, lưu kết quả |
 | `Core/Sources/PickerVision` | Đo ảnh bằng Vision |
+| `App/SFace.mlpackage` | Model nhận diện khuôn mặt, tạo bằng `tools/doi_model_coreml.py` (Apache 2.0, xem `SFace-LICENSE.txt`) |
 | `App` | Thư viện Ảnh và giao diện |
 | `UITests` | Chạy trọn luồng quét, so sánh, xoá trên máy ảo |
 
-`swift test --package-path ios/Core` chạy test phần lõi trên Mac. Test AI cần ảnh mẫu: `sh ios/samples.sh /tmp/anh`, rồi đặt `SAMPLES=/tmp/anh`.
+`swift test --package-path ios/Core` chạy test phần lõi trên Mac. Test AI cần ảnh mẫu: `sh ios/samples.sh /tmp/anh && sh ios/samples_nguoi.sh /tmp/anh`, rồi đặt `SAMPLES=/tmp/anh`.

@@ -11,10 +11,13 @@ Không phần mềm nào chắc chắn 100% không thể bị tấn công. Trang
 | Tài khoản, quảng cáo, thống kê | Không có | Không có |
 | Lưu trên máy | `~/.photopicker`: điểm số và ảnh thu nhỏ, chỉ tài khoản của bạn đọc được | Điểm số trong vùng riêng của app, được iOS mã hoá khi khoá máy, không vào bản sao lưu |
 
-**Khuôn mặt (chỉ bản máy tính, mặc định tắt):** khi bạn bật nhận diện người, app lưu đặc điểm khuôn mặt, ảnh nhỏ của từng khuôn mặt và tên bạn đặt trong
-`~/.photopicker/people.sqlite`. Chỉ tài khoản của bạn đọc được file này, nhưng file không được mã hoá riêng, nên hãy bật mã hoá ổ đĩa
-(BitLocker, FileVault) nếu máy có thể bị mất. Dữ liệu không nằm trong file "Xuất số liệu" và bị xoá khi bạn tắt tính năng. Xoá ảnh gốc
-không tự xoá dữ liệu khuôn mặt của ảnh đó. Hãy hỏi ý kiến người khác trước khi nhận diện họ.
+**Khuôn mặt (mặc định tắt):** chỉ khi bạn bật nhận diện người, app mới lưu đặc điểm khuôn mặt và tên bạn đặt. Dữ liệu không rời máy và bị xoá khi bạn tắt tính năng.
+
+- **Máy tính:** nằm trong `~/.photopicker/people.sqlite`, kèm ảnh nhỏ của từng khuôn mặt. Chỉ tài khoản của bạn đọc được, nhưng file không được mã hoá riêng,
+  nên hãy bật mã hoá ổ đĩa (BitLocker, FileVault) nếu máy có thể bị mất. Dữ liệu không nằm trong file "Xuất số liệu". Xoá ảnh gốc không tự xoá dữ liệu khuôn mặt của ảnh đó.
+- **iPhone:** được iOS mã hoá, không vào bản sao lưu, không kèm ảnh khuôn mặt. Dữ liệu của ảnh đã xoá được dọn ở lần quét toàn bộ tiếp theo.
+
+Hãy hỏi ý kiến người khác trước khi nhận diện họ.
 
 ## Chống những gì (máy tính)
 
