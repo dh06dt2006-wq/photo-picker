@@ -125,6 +125,10 @@ struct HomeView: View {
                         : "Đã xem \(scanner.scanned) ảnh, không còn ảnh nào trùng hay gần giống nhau.")
                         .padding()
                 }
+                if scanner.copiesOnly {
+                    Text("AI của máy đang trả kết quả không đáng tin, nên lần này app chỉ tìm bản sao của cùng một ảnh. Hãy khởi động lại máy rồi quét lại.")
+                        .font(.footnote).foregroundStyle(.orange).padding(.horizontal)
+                }
                 if scanner.unreadable > 0 {
                     Text("Không đọc được \(scanner.unreadable) ảnh, có thể vì chúng chỉ nằm trên iCloud.")
                         .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
@@ -184,10 +188,12 @@ struct HomeView: View {
                             .padding(.horizontal, 6).background(.black.opacity(0.65), in: Capsule()).padding(6)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Phóng to ảnh, \(rank.score) điểm, \(rank.reasons.joined(separator: ", "))")
             Text(rank.reasons.joined(separator: ", ")).font(.caption)
-            Text("\(p.width)×\(p.height), \(p.bytes.formatted(.byteCount(style: .file)))")
+            Text(verbatim: "\(p.width)×\(p.height), \(p.bytes.formatted(.byteCount(style: .file)))")
                 .font(.caption2).foregroundStyle(.secondary)
             Button { scanner.toggle(p, in: r) } label: {
                 Text(kept ? "Giữ" : "Xoá").bold().frame(maxWidth: .infinity)

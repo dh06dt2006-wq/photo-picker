@@ -21,6 +21,8 @@ Có máy Mac: `brew install xcodegen && cd ios && xcodegen generate`, mở `LocA
 - Ngay trước khi xoá, app hỏi lại thư viện: ảnh đã đổi từ lúc quét thì để yên, ảnh định giữ không còn thì bỏ qua cả nhóm.
 - Xoá Live Photo thì mất cả phần video đi kèm.
 
+- Trước mỗi lần quét, app thử AI của máy bằng hai hình khác hẳn nhau. Nếu AI trả lời sai, app chỉ tìm bản sao thật và báo cho bạn.
+
 ## Hạn chế
 
 - App phải mở trong lúc quét. Dừng hay thoát thì lần sau làm tiếp.

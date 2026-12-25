@@ -10,7 +10,7 @@ struct AssetImage: View {
     var body: some View {
         ZStack {
             Color.clear
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            if let image { Image(uiImage: image).resizable().scaledToFit().accessibilityHidden(true) }
         }
         .task(id: id) {
             image = nil

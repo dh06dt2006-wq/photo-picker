@@ -23,10 +23,15 @@ final class FlowTests: XCTestCase {
         }
         shot("2-truoc")
         XCTAssertTrue(app.staticTexts["group1"].exists)
+        // CI nạp đúng hai bản sao (home, fruits) và một cặp gần giống (aloe). Nhiều hơn là đang xoá nhầm.
+        let offer = app.buttons["delete"].label
+        XCTAssertTrue(["Xoá 2 ảnh", "Xoá 3 ảnh"].contains(offer), offer)
         sleep(3)
         shot("2-ketqua")
 
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Phóng to ảnh'")).firstMatch.tap()
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Phóng to ảnh'")).firstMatch
+        print("CHECK chạm được:", first.isHittable)
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["close"].waitForExistence(timeout: 10))
         sleep(2)
         shot("3-solon")

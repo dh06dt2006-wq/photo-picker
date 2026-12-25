@@ -38,6 +38,24 @@ final class VisionTests: XCTestCase {
         XCTAssertGreaterThan(different.min()!, 0.65)
     }
 
+    func testSelfCheck() throws {
+        let d = try XCTUnwrap(Measurer.selfCheckDistance())
+        print("CALIBRATE self", d)
+        XCTAssertGreaterThan(d, 0.6)
+        XCTAssertTrue(Measurer.isTrustworthy())
+    }
+
+    func testUntrustedResultsCannotGroupDifferentPhotos() throws {
+        func photo(_ id: String, _ name: String) throws -> Photo {
+            Photo(id: id, taken: Date(timeIntervalSince1970: 0), width: 640, height: 480,
+                  info: try Measurer.measure(load(name), trusted: false))
+        }
+        let photos = [try photo("a", "home.jpg"), try photo("b", "messi5.jpg"), try photo("c", "home.jpg")]
+        let groups = Grouping.groups(photos, level: .loose)
+        XCTAssertEqual(groups.map(\.members), [[0, 2]])
+        XCTAssertTrue(groups[0].isCopy)
+    }
+
     func testFacesAreMeasured() throws {
         for name in ["lena.jpg", "bald_guys.jpg", "2008_002470.jpg", "2008_004176.jpg", "2008_007676.jpg", "2009_004587.jpg"] {
             print("CALIBRATE faces", name, try Measurer.measure(load(name)).faces.map {

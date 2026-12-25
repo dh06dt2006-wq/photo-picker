@@ -21,6 +21,8 @@ final class Scanner: ObservableObject {
     @Published private(set) var keep: [String: Set<String>] = [:]
     @Published private(set) var scanned = 0
     @Published private(set) var unreadable = 0
+    /// AI của máy trả lời sai ở bài thử, nên chỉ tìm bản sao thật.
+    @Published private(set) var copiesOnly = false
     @Published private(set) var isSlowDelete = false
     @Published var message: String?
 
@@ -61,6 +63,9 @@ final class Scanner: ObservableObject {
     private func run(album: String?, period: Period, level: Level, allowCloud: Bool) async throws {
         let assets = await Task.detached { Library.assets(album: album, period: period) }.value
         let store = store
+        let trusted = await Task.detached(priority: .userInitiated) { Measurer.isTrustworthy() }.value
+        Self.debug("AI đáng tin: \(trusted)")
+        copiesOnly = !trusted
         var photos: [Photo] = []
         unreadable = 0
         photos.reserveCapacity(assets.count)
@@ -73,7 +78,7 @@ final class Scanner: ObservableObject {
                 for part in [batch.prefix(batch.count / 2), batch.suffix(batch.count - batch.count / 2)] {
                     group.addTask(priority: .userInitiated) {
                         var out: [Photo] = []
-                        for asset in part { if let p = await Self.measure(asset, store, allowCloud) { out.append(p) } }
+                        for asset in part { if let p = await Self.measure(asset, store, allowCloud, trusted) { out.append(p) } }
                         return out
                     }
                 }
@@ -126,9 +131,10 @@ final class Scanner: ObservableObject {
         if ProcessInfo.processInfo.thermalState == .serious { try await Task.sleep(for: .milliseconds(600)) }
     }
 
-    nonisolated private static func measure(_ asset: PHAsset, _ store: Store?, _ allowCloud: Bool) async -> Photo? {
+    nonisolated private static func measure(_ asset: PHAsset, _ store: Store?, _ allowCloud: Bool,
+                                            _ trusted: Bool) async -> Photo? {
         let id = asset.localIdentifier, modified = asset.modificationDate
-        if let e = store?.entry(id, modified: modified), !(e.reduced && allowCloud) {
+        if trusted, let e = store?.entry(id, modified: modified), !(e.reduced && allowCloud) {
             return Library.photo(asset, info: e.info, reduced: e.reduced)
         }
         if Task.isCancelled { return nil }
@@ -141,12 +147,12 @@ final class Scanner: ObservableObject {
         return autoreleasepool {
             guard let cg = image.upright else { return nil }
             let info: Measurements
-            do { info = try Measurer.measure(cg) } catch {
+            do { info = try Measurer.measure(cg, trusted: trusted) } catch {
                 debug("không đo được: \(error)")
                 return nil
             }
             debug("lấy \(loaded.timeIntervalSince(start)) s, đo \(Date().timeIntervalSince(loaded)) s")
-            try? store?.put(id, .init(modified: modified, reduced: reduced, info: info))
+            if trusted { try? store?.put(id, .init(modified: modified, reduced: reduced, info: info)) }
             return Library.photo(asset, info: info, reduced: reduced)
         }
     }
