@@ -32,10 +32,14 @@ public enum Grouping {
     static let doubtMargin: Float = 0.04
     static let linkSlack: Float = 0.12
 
+    public static func groups(_ photos: [Photo], level: Level) -> [PhotoGroup] {
+        groups(photos, level: level, tick: { _ in })
+    }
+
     /// Hai loại liên kết: bản sao thật (so điểm ảnh, bất kể ngày chụp) và ảnh gần giống
     /// (chụp gần giờ nhau và Vision thấy giống). Ảnh chụp màn hình, giấy tờ chỉ nhận loại đầu.
     public static func groups(_ photos: [Photo], level: Level,
-                              tick: (Double) throws -> Void = { _ in }) rethrows -> [PhotoGroup] {
+                              tick: (Double) throws -> Void) rethrows -> [PhotoGroup] {
         let n = photos.count
         guard n > 1 else { return [] }
         var root = Array(0..<n)
