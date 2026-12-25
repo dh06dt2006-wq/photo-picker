@@ -31,7 +31,8 @@ public final class FaceReader: @unchecked Sendable {
     func selfCheck() throws -> Float {
         var pixels = [Float](repeating: 0, count: 3 * 112 * 112)
         for c in 0..<3 { for y in 0..<112 { for x in 0..<112 {
-            pixels[(c * 112 + y) * 112 + x] = Float((x * (c + 2) + y * 3 + x * y / 16) % 256)
+            let value: Int = x * (c + 2) + y * 3 + (x * y) / 16
+            pixels[(c * 112 + y) * 112 + x] = Float(value % 256)
         } } }
         guard let v = try vector(pixels) else { return 0 }
         return zip(v, FaceReference.vector).reduce(0) { $0 + $1.0 * $1.1 / 10000 }
@@ -67,10 +68,11 @@ public final class FaceReader: @unchecked Sendable {
             let b = hypot(points[2].x - points[1].x, points[2].y - points[1].y)
             let frontal = Double(min(a, b) / max(a, b, 1e-6)), sharp = Self.sharpness(pixels)
             let trust = Double(found.confidence)
+            let good: Bool = side >= 56 && frontal >= 0.5 && sharp >= 40 && trust >= 0.5
+            let bySize: Double = min(1, side / 160), bySharp: Double = min(1, sharp / 300)
             out.append(FaceRecord(
                 x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height,
-                good: side >= 56 && frontal >= 0.5 && sharp >= 40 && trust >= 0.5,
-                quality: trust * frontal * min(1, side / 160) * min(1, sharp / 300),
+                good: good, quality: trust * frontal * bySize * bySharp,
                 vector: v.withUnsafeBytes { Data($0) }, face: face))
         }
         return out
@@ -85,9 +87,6 @@ public final class FaceReader: @unchecked Sendable {
     /// Năm điểm trên mặt, gốc ở góc dưới bên trái như Vision; "bên trái" là bên trái của khuôn mặt đang nhìn thẳng đứng.
     static func fivePoints(_ marks: VNFaceLandmarks2D, _ size: CGSize) -> [CGPoint]? {
         func points(_ r: VNFaceLandmarkRegion2D?) -> [CGPoint] { r?.pointsInImage(imageSize: size) ?? [] }
-        func center(_ p: [CGPoint]) -> CGPoint {
-            CGPoint(x: p.map(\.x).reduce(0, +) / CGFloat(p.count), y: p.map(\.y).reduce(0, +) / CGFloat(p.count))
-        }
         let left = points(marks.leftEye), right = points(marks.rightEye), lips = points(marks.outerLips)
         let nose = points(marks.noseCrest)
         guard !left.isEmpty, !right.isEmpty, lips.count > 2, !nose.isEmpty else { return nil }
@@ -96,35 +95,58 @@ public final class FaceReader: @unchecked Sendable {
 
     static func arrange(_ first: CGPoint, _ second: CGPoint, nose: [CGPoint], lips: [CGPoint]) -> [CGPoint]? {
         var a = first, b = second
-        let mouth = CGPoint(x: lips.map(\.x).reduce(0, +) / CGFloat(lips.count), y: lips.map(\.y).reduce(0, +) / CGFloat(lips.count))
-        let middle = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        let mouth = center(lips), middle = center([a, b])
         // Mặt có thể xoay bất kỳ: chọn thứ tự hai mắt sao cho miệng nằm phía dưới.
-        if (b.x - a.x) * (mouth.y - middle.y) - (b.y - a.y) * (mouth.x - middle.x) > 0 { swap(&a, &b) }
-        let d = hypot(b.x - a.x, b.y - a.y)
+        let downX: CGFloat = mouth.x - middle.x, downY: CGFloat = mouth.y - middle.y
+        let turn: CGFloat = (b.x - a.x) * downY - (b.y - a.y) * downX
+        if turn > 0 { swap(&a, &b) }
+        let ex: CGFloat = b.x - a.x, ey: CGFloat = b.y - a.y
+        let d = hypot(ex, ey)
         guard d > 1 else { return nil }
-        let along = { (p: CGPoint) in ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / d }
-        let tip = nose.max { hypot($0.x - middle.x, $0.y - middle.y) < hypot($1.x - middle.x, $1.y - middle.y) }!
-        return [a, b, tip, lips.min { along($0) < along($1) }!, lips.max { along($0) < along($1) }!]
+        func along(_ p: CGPoint) -> CGFloat { p.x * ex + p.y * ey }
+        func far(_ p: CGPoint) -> CGFloat { hypot(p.x - middle.x, p.y - middle.y) }
+        guard let tip = nose.max(by: { far($0) < far($1) }),
+              let corner1 = lips.min(by: { along($0) < along($1) }),
+              let corner2 = lips.max(by: { along($0) < along($1) }) else { return nil }
+        return [a, b, tip, corner1, corner2]
+    }
+
+    /// Trung bình các điểm.
+    static func center(_ points: [CGPoint]) -> CGPoint {
+        var x: CGFloat = 0, y: CGFloat = 0
+        for p in points {
+            x += p.x
+            y += p.y
+        }
+        let n = CGFloat(max(1, points.count))
+        return CGPoint(x: x / n, y: y / n)
     }
 
     /// Phép xoay, phóng, dời khớp nhất từ năm điểm sang vị trí chuẩn (không lật gương).
     static func transform(_ p: [CGPoint]) -> CGAffineTransform? {
-        let q = template.map { CGPoint(x: $0.x + 0.5, y: 111.5 - $0.y) }  // đổi sang gốc dưới bên trái
-        let n = CGFloat(p.count)
-        guard p.count == q.count else { return nil }
-        let pm = CGPoint(x: p.map(\.x).reduce(0, +) / n, y: p.map(\.y).reduce(0, +) / n)
-        let qm = CGPoint(x: q.map(\.x).reduce(0, +) / n, y: q.map(\.y).reduce(0, +) / n)
+        guard p.count == template.count else { return nil }
+        // Đổi vị trí chuẩn sang gốc dưới bên trái.
+        let q = template.map { (t: CGPoint) -> CGPoint in CGPoint(x: t.x + 0.5, y: 111.5 - t.y) }
+        let pm = center(p), qm = center(q)
         var re: CGFloat = 0, im: CGFloat = 0, norm: CGFloat = 0
-        for (s, t) in zip(p, q) {
-            let (sx, sy, tx, ty) = (s.x - pm.x, s.y - pm.y, t.x - qm.x, t.y - qm.y)
-            re += sx * tx + sy * ty
-            im += sx * ty - sy * tx
-            norm += sx * sx + sy * sy
+        for i in 0..<p.count {
+            let sx: CGFloat = p[i].x - pm.x
+            let sy: CGFloat = p[i].y - pm.y
+            let tx: CGFloat = q[i].x - qm.x
+            let ty: CGFloat = q[i].y - qm.y
+            re += sx * tx
+            re += sy * ty
+            im += sx * ty
+            im -= sy * tx
+            norm += sx * sx
+            norm += sy * sy
         }
         guard norm > 0 else { return nil }
         re /= norm
         im /= norm
-        return CGAffineTransform(a: re, b: im, c: -im, d: re, tx: qm.x - re * pm.x + im * pm.y, ty: qm.y - im * pm.x - re * pm.y)
+        let dx: CGFloat = re * pm.x - im * pm.y
+        let dy: CGFloat = im * pm.x + re * pm.y
+        return CGAffineTransform(a: re, b: im, c: -im, d: re, tx: qm.x - dx, ty: qm.y - dy)
     }
 
     static func aligned(_ image: CGImage, _ points: [CGPoint]) -> [Float]? {
@@ -149,17 +171,24 @@ public final class FaceReader: @unchecked Sendable {
     /// Phương sai Laplacian của ảnh mặt đã nắn, như bản máy tính.
     static func sharpness(_ rgb: [Float]) -> Double {
         let n = 112, plane = n * n
-        let g = (0..<plane).map { 0.299 * rgb[$0] + 0.587 * rgb[plane + $0] + 0.114 * rgb[2 * plane + $0] }
+        var g = [Float](repeating: 0, count: plane)
+        for i in 0..<plane {
+            g[i] = 0.299 * rgb[i]
+            g[i] += 0.587 * rgb[plane + i]
+            g[i] += 0.114 * rgb[2 * plane + i]
+        }
         var sum = 0.0, squares = 0.0, count = 0.0
         for y in 1..<n - 1 {
             for x in 1..<n - 1 {
                 let i = y * n + x
-                let v = Double(g[i - 1] + g[i + 1] + g[i - n] + g[i + n] - 4 * g[i])
+                let around: Float = g[i - 1] + g[i + 1] + g[i - n] + g[i + n]
+                let v = Double(around - 4 * g[i])
                 sum += v
                 squares += v * v
                 count += 1
             }
         }
-        return squares / count - (sum / count) * (sum / count)
+        let mean = sum / count
+        return squares / count - mean * mean
     }
 }

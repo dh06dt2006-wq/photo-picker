@@ -24,8 +24,9 @@ struct FaceImage: View {
             let w = Double(full.width), h = Double(full.height)
             // Khung vuông quanh mặt, rộng hơn một chút để thấy tóc và cằm.
             let edge = max(face.width * w, face.height * h) * 1.5
-            let box = CGRect(x: (face.x + face.width / 2) * w - edge / 2, y: (face.y + face.height / 2) * h - edge / 2,
-                             width: edge, height: edge).intersection(CGRect(x: 0, y: 0, width: w, height: h))
+            let left: Double = (face.x + face.width / 2) * w - edge / 2
+            let top: Double = (face.y + face.height / 2) * h - edge / 2
+            let box = CGRect(x: left, y: top, width: edge, height: edge).intersection(CGRect(x: 0, y: 0, width: w, height: h))
             image = full.cropping(to: box).map { UIImage(cgImage: $0) }
         }
     }

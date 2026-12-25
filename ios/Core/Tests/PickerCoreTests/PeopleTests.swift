@@ -3,7 +3,8 @@ import XCTest
 
 /// Vân mặt trong test là số tự tạo: mỗi "người" là một trục, cộng chút nhiễu.
 private func vec(_ person: Int, mix: Int? = nil, amount: Float = 0, noise: Float = 0.03, dice: inout Dice) -> [Float] {
-    var v = (0..<128).map { _ in (Float(dice.next(2001)) / 1000 - 1) * noise }
+    var v = [Float](repeating: 0, count: 128)
+    for i in 0..<128 { v[i] = (Float(dice.next(2001)) / 1000 - 1) * noise }
     v[person] += 1
     if let mix { v[mix] += amount }
     let n = v.reduce(0) { $0 + $1 * $1 }.squareRoot()

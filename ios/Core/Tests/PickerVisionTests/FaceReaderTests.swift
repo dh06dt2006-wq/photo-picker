@@ -55,7 +55,8 @@ final class FaceReaderTests: XCTestCase {
             let t = CGAffineTransform(translationX: 300, y: 200).rotated(by: angle).scaledBy(x: 3, y: 3)
             let q = p.map { $0.applying(t) }
             // Đưa hai mắt theo thứ tự ngược: hàm phải tự nhận ra.
-            let five = try XCTUnwrap(FaceReader.arrange(q[1], q[0], nose: [q[2]], lips: [q[4], q[3], CGPoint(x: (q[3].x + q[4].x) / 2, y: (q[3].y + q[4].y) / 2)]))
+            let lips = [q[4], q[3], FaceReader.center([q[3], q[4]])]
+            let five = try XCTUnwrap(FaceReader.arrange(q[1], q[0], nose: [q[2]], lips: lips))
             let back = try XCTUnwrap(FaceReader.transform(five))
             for (a, b) in zip(five, FaceReader.template) {
                 let r = a.applying(back)
