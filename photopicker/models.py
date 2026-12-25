@@ -53,6 +53,23 @@ def _sha256(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
+# Chỉ tải khi người dùng bật nhận diện người.
+PEOPLE_MODELS = {
+    "sface.onnx": (
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+        "face_recognition_sface/face_recognition_sface_2021dec.onnx",
+        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79", 39),
+}
+
+
+def onnx_bytes(name):
+    """OpenCV trên Windows không mở được đường dẫn có dấu, nên đọc model bằng Python."""
+    return np.fromfile(MODEL_DIR / name, np.uint8)
+
+
+def face_detector():
+    return cv2.FaceDetectorYN.create("onnx", onnx_bytes("yunet.onnx"), np.empty(0, np.uint8), (320, 320), 0.75, 0.3, 500)
+
 
 class Cancelled(Exception):
     """Người dùng bấm Dừng."""
@@ -85,11 +102,11 @@ def _download(url, part, progress):
         raise OSError("mất kết nối giữa chừng")
 
 
-def ensure_models(progress=lambda text: None, retry_wait=2):
+def ensure_models(progress=lambda text: None, retry_wait=2, models=None):
     """Tải các model còn thiếu. File nào không đúng mã băm thì không bao giờ được dùng."""
     private_dir(HOME)
     MODEL_DIR.mkdir(exist_ok=True)
-    for name, (url, digest, mb) in MODELS.items():
+    for name, (url, digest, mb) in (MODELS if models is None else models).items():
         dest, part = MODEL_DIR / name, MODEL_DIR / f"{name}.part"
         if dest.exists():
             if _sha256(dest) == digest:
@@ -174,7 +191,7 @@ class Faces:
 
     def __init__(self):
         self.lock = threading.Lock()  # các bộ chạy model này không an toàn khi gọi song song
-        self.detector = cv2.FaceDetectorYN.create(str(MODEL_DIR / "yunet.onnx"), "", (320, 320), 0.75, 0.3, 500)
+        self.detector = face_detector()
         self.mesh = self.shapes = None
         try:
             from ai_edge_litert.interpreter import Interpreter
@@ -220,10 +237,14 @@ class Faces:
     def __call__(self, rgb):
         h, w = rgb.shape[:2]
         with self.lock:
-            self.detector.setInputSize((w, h))
-            found = self.detector.detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))[1]
+            # Tìm mặt ở 1024 điểm ảnh nhanh hơn 2,4 lần so với 1600 mà không sót mặt đáng kể.
+            s = min(1.0, 1024 / max(h, w))
+            small = cv2.resize(rgb, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else rgb
+            self.detector.setInputSize(small.shape[1::-1])
+            found = self.detector.detect(cv2.cvtColor(small, cv2.COLOR_RGB2BGR))[1]
             if found is None:
                 return []
+            found[:, :14] /= s
             found = sorted(found, key=lambda f: -f[2] * f[3])
             # Chỉ giữ các mặt chính, bỏ người đi ngang qua ở xa.
             main = [f for f in found if f[2] * f[3] >= 0.25 * found[0][2] * found[0][3]][:12]

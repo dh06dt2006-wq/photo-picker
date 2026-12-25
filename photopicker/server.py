@@ -22,7 +22,8 @@ from PIL import ImageOps
 from . import actions
 from .analyze import Analyzer, Cache, open_image, storable
 from .group import LEVELS, group_photos
-from .models import Cancelled, ensure_models
+from .models import PEOPLE_MODELS, Cancelled, ensure_models
+from .people import PeopleStore, Recognizer
 from .score import rank
 
 MAX_BODY = 5_000_000
@@ -35,6 +36,10 @@ class App:
         self.stop = threading.Event()
         self.cache = None
         self.analyzer = None
+        self.store = PeopleStore()
+        self.recognizer = Recognizer()
+        self.people = None     # kết quả gom người của lần quét hiện tại
+        self.revision = 0
         self.root = None
         self.level = "vua"
         self.photos, self.groups, self.errors = [], [], []
@@ -74,9 +79,13 @@ class App:
                 self.analyzer = Analyzer()
             photos, errors = self.analyzer.run(
                 str(root), self.cache, self._progress("Đang phân tích ảnh"), self.stop.is_set)
+            people = self._find_people(photos) if self.store.enabled else None
+            set_focus(photos, people)
             groups = build_groups(photos, self.cache, level, self._progress("Đang so sánh ảnh"))
             self.root, self.level = root, level
             self.photos, self.groups, self.errors = photos, groups, errors
+            self.people = people
+            self.revision += 1
             self.total = len(photos)
             self.version += 1
             self._set("done")
@@ -88,6 +97,106 @@ class App:
         finally:
             self.lock.release()
 
+    def _find_people(self, photos):
+        ensure_models(lambda text: self._progress(text)(), models=PEOPLE_MODELS)
+        self.store.index(photos, self.recognizer, self._progress("Đang tìm khuôn mặt"), self.stop.is_set)
+        self._set("scan", "Đang nhận diện từng người…")
+        return self.store.group({p.sha for p in photos})
+
+    def people_view(self):
+        if not self.store.enabled:
+            return {"enabled": False}
+        if self.people is None:
+            return {"enabled": True, "people": None}
+        shown, single = [], 0
+        for i, p in enumerate(self.people["people"]):
+            if len(p["faces"]) < 2 and not p["name"]:
+                single += 1
+            else:
+                shown.append({"index": i, "name": p["name"], "hidden": p["hidden"], "count": len(p["faces"]),
+                              "cover": p["faces"][0]})
+        shown.sort(key=lambda p: (p["hidden"], not p["name"], -p["count"]))
+        return {"enabled": True, "revision": self.revision, "people": shown, "single": single,
+                "loose": self.people["loose"], "questions": [
+                    [{"index": k, "name": self.people["people"][k]["name"], "faces": self.people["people"][k]["faces"][:3]}
+                     for k in pair] for pair in self.people["questions"]]}
+
+    def person_view(self, revision, index):
+        person = self._person(revision, index)
+        where = {}
+        for i, p in enumerate(self.photos):
+            where.setdefault(p.sha, i)
+        return {"faces": [{"face": f, "photo": where[self.people["sha"][f]],
+                           "file": os.path.relpath(self.photos[where[self.people["sha"][f]]].path, self.root)}
+                          for f in person["faces"] if self.people["sha"][f] in where]}
+
+    def _person(self, revision, index):
+        if self.people is None or revision != self.revision or not 0 <= index < len(self.people["people"]):
+            raise ValueError("Danh sách người đã thay đổi, hãy thử lại.")
+        return self.people["people"][index]
+
+    def change_people(self, body):
+        """Mọi thay đổi của người dùng trên màn hình Mọi người."""
+        action = body["action"]
+        if not self.lock.acquire(blocking=False):
+            raise ValueError("Đang bận, chờ xong rồi thử lại.")
+        try:
+            if action == "enable":
+                self.store.enable()
+                return self.people_view()
+            if action == "disable":
+                self.store.erase()
+                self.people = None
+                self._refocus()
+                return self.people_view()
+
+            def fixed(index):
+                p = self._person(body["revision"], index)
+                return self.store.confirm(None, p["faces"]) if p["person"] is None else p["person"]
+            self._person(body["revision"], body["index"])  # kiểm tra trước khi ghi gì
+            if action in ("merge", "apart"):
+                self._person(body["revision"], body["other"])
+                if body["other"] == body["index"]:
+                    raise ValueError("Hãy chọn hai người khác nhau.")
+            if action == "name":
+                name = " ".join(str(body["name"]).split())[:60]
+                self.store.rename(fixed(body["index"]), name or None)
+            elif action == "hide":
+                self.store.hide(fixed(body["index"]), bool(body["hidden"]))
+            elif action == "merge":
+                self.store.merge(fixed(body["index"]), fixed(body["other"]))
+            elif action == "apart":
+                self.store.keep_apart(fixed(body["index"]), fixed(body["other"]))
+            elif action == "remove":
+                if body["face"] not in self._person(body["revision"], body["index"])["faces"]:
+                    raise ValueError("Khuôn mặt này không thuộc người đã chọn.")
+                self.store.remove(fixed(body["index"]), body["face"])
+            else:
+                raise ValueError("Không có lệnh này.")
+            self.people = self.store.group({p.sha for p in self.photos})
+            self._refocus()
+            return self.people_view()
+        finally:
+            self.lock.release()
+
+    def _refocus(self):
+        """Chấm điểm lại sau khi danh sách người thay đổi."""
+        set_focus(self.photos, self.people)
+        groups = [{**g, "ranking": ranking([r["id"] for r in g["ranking"]], self.photos, g["kind"])} for g in self.groups]
+        self.groups = groups
+        self.revision += 1
+        self.version += bool(self.version)
+
+    def _named(self):
+        """[(mã người, tên)] và {sha: các mã người có trong ảnh}."""
+        who, names = {}, []
+        for p in (self.people or {"people": []})["people"]:
+            if p["name"] and not p["hidden"]:
+                names.append([p["person"], p["name"]])
+                for f in p["faces"]:
+                    who.setdefault(self.people["sha"][f], []).append(p["person"])
+        return sorted(names, key=lambda n: n[1].lower()), who
+
     def state(self):
         return {
             "status": self.status, "version": self.version, "root": str(self.root or ""), "level": self.level,
@@ -96,13 +205,16 @@ class App:
         }
 
     def results(self):
+        names, who = self._named()
+
         def card(row, photo_index):
             p = self.photos[photo_index]
             return {"id": photo_index, "name": os.path.relpath(p.path, self.root), "size": p.size,
                     "width": p.width, "height": p.height, "score": row["score"], "reasons": row["reasons"],
+                    "who": who.get(p.sha, []),
                     "extras": [c.suffix[1:].upper() for c in actions.companions(p.path, {p.path})]}
         return {
-            "version": self.version, "total": self.total,
+            "version": self.version, "total": self.total, "names": names,
             "errors": [[os.path.relpath(p, self.root), e] for p, e in self.errors],
             "groups": [{"kind": g["kind"], "unsure": g["unsure"], "keep": self._saved_keep(g),
                         "photos": [card(r, r["id"]) for r in g["ranking"]]} for g in self.groups],
@@ -200,13 +312,34 @@ class App:
         self.version += 1
 
 
+def set_focus(photos, people):
+    """Đánh dấu khuôn mặt của những người đã đặt tên để chấm điểm theo họ."""
+    boxes = {}
+    for p in (people or {"people": []})["people"]:
+        if p["name"] and not p["hidden"]:
+            for f in p["faces"]:
+                boxes.setdefault(people["sha"][f], []).append(people["box"][f])
+    for p in photos:
+        p.focus = [f for f in p.faces if any(_same_face(f["box"], b) for b in boxes.get(p.sha, []))] or None
+
+
+def _same_face(box, other):
+    x, y, w, h = other
+    return (abs((box[0] + box[2]) / 2 - (x + w / 2)) < w / 3 and abs((box[1] + box[3]) / 2 - (y + h / 2)) < h / 3)
+
+
 def build_groups(photos, cache, level, progress=lambda done, total: None):
     groups = group_photos(photos, cache.thumb, LEVELS[level], progress)
     for g in groups:
-        g["ranking"] = rank([photos[i] for i in g["members"]], g["kind"])
-        for r in g["ranking"]:
-            r["id"] = g["members"][r.pop("index")]
+        g["ranking"] = ranking(g["members"], photos, g["kind"])
     return groups
+
+
+def ranking(ids, photos, kind):
+    order = rank([photos[i] for i in ids], kind)
+    for r in order:
+        r["id"] = ids[r.pop("index")]
+    return order
 
 
 def list_dirs(path):
@@ -316,6 +449,12 @@ def make_server(app, port=0, announce=lambda url: None):
                 self._send(200, app.state())
             elif path == "/api/results":
                 self._send(200, app.results())
+            elif path == "/api/people":
+                self._send(200, app.people_view())
+            elif path == "/api/person":
+                self._send(200, app.person_view(int(q["revision"]), int(q["index"])))
+            elif path == "/face":
+                self._send(200, app.store.thumb(int(q["id"])), "image/jpeg")
             elif path == "/api/export":
                 self._send(200, app.export())
             elif path == "/api/dirs":
@@ -367,6 +506,8 @@ def make_server(app, port=0, announce=lambda url: None):
             elif self.path == "/api/stop":
                 app.stop.set()
                 self._send(200, {"ok": True})
+            elif self.path == "/api/people":
+                self._send(200, app.change_people(body))
             elif self.path == "/api/choose":
                 app.choose(body["version"], body["group"], body["keep"])
                 self._send(200, {"ok": True})

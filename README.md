@@ -30,6 +30,16 @@ Lần đầu app tự cài thư viện, rồi tải model (khoảng 360 MB) khi 
 ./chay.sh hoan-tac ~/Pictures                # trả lại lần dọn gần nhất
 ```
 
+## Nhận diện từng người (tuỳ chọn)
+
+Mặc định tắt. Mở mục **Mọi người**, bấm **Bật nhận diện người** (tải thêm model 39 MB ở lần đầu), app sẽ gom ảnh theo từng người để bạn:
+
+- đặt tên, gộp hai nhóm là cùng một người, gỡ khuôn mặt bị nhận nhầm; app nhớ các quyết định này ở những lần quét sau;
+- chỉ xem các nhóm ảnh trùng có một người nào đó;
+- chọn ảnh đẹp theo người đã đặt tên: ảnh họ mở mắt, rõ mặt được ưu tiên hơn người lạ trong khung hình.
+
+Mặt quá nhỏ, mờ hoặc quay ngang thì app không đoán bừa. Trẻ em, ảnh cách nhau nhiều năm và các cặp sinh đôi dễ bị nhầm hơn.
+
 ## App chọn ảnh thế nào
 
 **Gom nhóm.** Mỗi ảnh được model CLIP biến thành một vector mô tả nội dung. Hai ảnh có vector rất gần nhau còn phải qua
@@ -84,6 +94,7 @@ xoá `cache.sqlite` ở đó lúc nào cũng được.
 | `photopicker/group.py` | Gom nhóm |
 | `photopicker/score.py` | Chấm điểm, chọn ảnh |
 | `photopicker/actions.py` | Chuyển ảnh, hoàn tác |
+| `photopicker/people.py` | Nhận diện từng người: vân mặt, gom người, lưu tên |
 | `photopicker/netguard.py` | Khoá kết nối ra ngoài máy |
 | `tools/danh_gia.py` | Đo độ chính xác từ file "Xuất số liệu" |
 | `ios/` | App iPhone |

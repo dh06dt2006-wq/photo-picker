@@ -14,4 +14,4 @@ netguard.install()
 def _require_models_on_ci():
     """Trên CI, thiếu model là lỗi chứ không được lặng lẽ bỏ qua test."""
     if os.environ.get("CI"):
-        assert all((models.MODEL_DIR / m).exists() for m in models.MODELS)
+        assert all((models.MODEL_DIR / m).exists() for m in {**models.MODELS, **models.PEOPLE_MODELS})

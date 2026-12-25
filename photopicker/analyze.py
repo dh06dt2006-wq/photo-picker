@@ -33,7 +33,7 @@ TRASH_NAME = "_anh_da_loc"
 # Kho ảnh của ứng dụng khác: dời file bên trong sẽ làm hỏng kho.
 SKIP_DIRS = {TRASH_NAME, "@eaDir", "$RECYCLE.BIN", "node_modules"}
 SKIP_SUFFIXES = (".photoslibrary", ".lrdata", ".aplibrary", ".app")
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 CACHE_DAYS = 90                 # ảnh không gặp lại sau ngần này ngày thì bỏ khỏi bộ nhớ đệm
 TINY = 32
 
@@ -55,6 +55,13 @@ class Photo:
     faces: list = field(default_factory=list)
     embedding: np.ndarray | None = None
     tiny: bytes = b""               # ảnh xám 32×32, để tìm bản xoay/lật
+
+    focus: list | None = None       # các mặt đã đặt tên; None = cả nhóm không có ai được đặt tên
+
+    @property
+    def main(self):
+        """Các khuôn mặt dùng để chấm điểm."""
+        return self.faces if self.focus is None else self.focus
 
     @property
     def pixels(self):

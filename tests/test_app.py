@@ -249,7 +249,7 @@ def test_risky_calls_stay_out():
     code = "\n".join(p.read_text(encoding="utf-8") for p in root.glob("*.py"))
     for word in ("ImageMath", "import pickle", "eval(", "exec(", "os.system", "shell=True", "0.0.0.0"):
         assert word not in code
-    assert all(url.startswith("https://") for url, _, _ in models.MODELS.values())
+    assert all(url.startswith("https://") for url, _, _ in {**models.MODELS, **models.PEOPLE_MODELS}.values())
 
 
 def test_undo_ignores_tampered_list(album, pair):

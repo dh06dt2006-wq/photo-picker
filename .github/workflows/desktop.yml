@@ -38,7 +38,10 @@ jobs:
       - name: Install strace
         if: runner.os == 'Linux'
         run: sudo apt-get install -y -q strace
-      - run: python -c "from photopicker.models import ensure_models; ensure_models()"
+      - run: python -c "from photopicker.models import *; ensure_models(); ensure_models(models=PEOPLE_MODELS)"
+      - name: Sample photos
+        shell: bash
+        run: sh ios/samples.sh "$RUNNER_TEMP/anh" && echo "SAMPLES=$RUNNER_TEMP/anh" >> "$GITHUB_ENV"
       - run: python -m pytest -q -rs
       - name: Launcher script (Mac, Linux)
         if: runner.os != 'Windows'
