@@ -67,7 +67,7 @@ jobs:
           CODE=$?
           grep -E "error:|Test Case|TEST|^CHECK" log.txt | cut -c1-3000
           grep -A150 "error:" log.txt | grep -E "Button|Alert|Sheet|StaticText" | cut -c1-200 | head -60
-          xcrun simctl spawn $ID log show --last 15m --style compact --predicate 'process == "LocAnh" AND eventMessage CONTAINS "LOCANH"' | cut -c1-400 | grep -v "lấy " | head -60
+          xcrun simctl spawn $ID log show --last 15m --style compact --predicate 'process == "LocAnh" AND eventMessage CONTAINS "LOCANH"' | cut -c1-400 | grep -v "lấy " | head -90
           xcrun xcresulttool export attachments --path kq.xcresult --output-path anh >/dev/null
           exit $CODE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

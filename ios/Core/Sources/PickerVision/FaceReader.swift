@@ -70,6 +70,13 @@ public final class FaceReader: @unchecked Sendable {
             let trust = Double(found.confidence)
             let good: Bool = side >= 56 && frontal >= 0.5 && sharp >= 40 && trust >= 0.5
             let bySize: Double = min(1, side / 160), bySharp: Double = min(1, sharp / 300)
+            #if DEBUG
+            let spots = points.map { (p: CGPoint) -> String in
+                let u: Double = (p.x / size.width - box.minX) / box.width, v: Double = (p.y / size.height - box.minY) / box.height
+                return String(format: "%.2f,%.2f", u, v)
+            }.joined(separator: " ")
+            NSLog("LOCANH mặt %@", String(format: "cạnh %.0f thẳng %.2f nét %.0f tin %.2f điểm ", side, frontal, sharp, trust) + spots)
+            #endif
             out.append(FaceRecord(
                 x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height,
                 good: good, quality: trust * frontal * bySize * bySharp,
